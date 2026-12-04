@@ -561,10 +561,10 @@ class HTPExporter:
 
         # Input names from config, fallback to inputs dict keys. Keyword inputs
         # invoke forward() by name, but the TorchScript exporter assigns these
-        # ONNX names positionally to the traced graph inputs. Align names with
-        # forward() order so a config's tensor order cannot swap graph bindings.
-        input_names = export_config.get_input_names() or list(inputs.keys())
-        input_names = self._resolve_keyword_input_names(model, inputs, input_names)
+        # ONNX names positionally to the traced graph inputs. They are aligned
+        # with forward() order inside the patcher context below, so a config's
+        # tensor order cannot swap graph bindings.
+        configured_input_names = export_config.get_input_names() or list(inputs.keys())
 
         # Output names: infer from traced hierarchy, validate against config
         traced_outputs = self._hierarchy_builder.get_outputs() if self._hierarchy_builder else None
@@ -601,8 +601,6 @@ class HTPExporter:
             # (Windows cp1252). winml drives its own progress UI, so silence
             # torch's verbose printing to keep exports robust across terminals.
             onnx_kwargs["verbose"] = False
-        if input_names:
-            onnx_kwargs["input_names"] = input_names
         if output_names:
             onnx_kwargs["output_names"] = output_names
         if export_config.dynamic_axes:
@@ -612,6 +610,12 @@ class HTPExporter:
             self._get_optimum_patcher(model, task),
             self._export_compatibility_context(model, export_config),
         ):
+            # Resolve against the forward that is actually traced: an Optimum
+            # patcher may replace forward() with a different explicit signature
+            # (e.g. split-export patchers), which defines the graph input order.
+            input_names = self._resolve_keyword_input_names(model, inputs, configured_input_names)
+            if input_names:
+                onnx_kwargs["input_names"] = input_names
             # Models can override input binding by implementing
             # get_export_args(inputs) → tuple of positional args.
             # Default: pass inputs dict as kwargs.
