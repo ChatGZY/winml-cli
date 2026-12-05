@@ -10,6 +10,7 @@ HTPExporter correctly uses WinMLExportConfig for I/O specs.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -91,6 +92,38 @@ class MismatchedInputOrderModel(nn.Module):
         text_out = self.text_fc(input_ids.float() * attention_mask.float())
         vis_out = self.pool(self.vision_conv(pixel_values)).squeeze(-1).squeeze(-1)
         return text_out + vis_out
+
+
+class PatchedForwardOrderModel(nn.Module):
+    """Model whose export patcher swaps forward() for a different explicit signature.
+
+    The unpatched forward() only names ``wide`` (``narrow`` arrives through
+    ``**kwargs``), so its signature cannot align every configured input. The
+    patched forward ``(narrow, wide)`` is what tracing actually executes.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.narrow_fc = nn.Linear(3, 4)
+        self.wide_fc = nn.Linear(5, 4)
+
+    def forward(self, wide, **kwargs):
+        return self.narrow_fc(kwargs["narrow"]) + self.wide_fc(wide)
+
+
+@contextlib.contextmanager
+def _swap_forward_signature(model: nn.Module):
+    """Stand-in for an Optimum patcher that installs an explicit-signature forward."""
+    original = model.forward
+
+    def patched_forward(narrow, wide):
+        return original(wide=wide, narrow=narrow)
+
+    model.forward = patched_forward
+    try:
+        yield
+    finally:
+        del model.forward
 
 
 class PositionalExportOrderModel(nn.Module):
@@ -441,6 +474,39 @@ class TestExportPytorch:
             "pixel_values": ("FLOAT", (1, 3, 8, 8)),
             "attention_mask": ("INT32", (1, 16)),
         }
+
+    def test_input_names_follow_patched_forward_signature(self, tmp_path) -> None:
+        """ONNX names follow the forward() that is traced under the export patcher.
+
+        Regression test for Optimum patchers that replace forward() with a
+        different explicit signature (e.g. the SAM split prompt-decoder): names
+        must be aligned inside the patcher context, not against the unpatched
+        forward(), or configured names bind to the wrong graph inputs.
+        """
+        from winml.modelkit.export.htp import HTPExporter
+
+        model = PatchedForwardOrderModel()
+        config = WinMLExportConfig(
+            input_tensors=[
+                InputTensorSpec(name="wide", dtype="float32", shape=(1, 5)),
+                InputTensorSpec(name="narrow", dtype="float32", shape=(1, 3)),
+            ],
+            dynamo=False,
+        )
+
+        with patch.object(
+            HTPExporter,
+            "_get_optimum_patcher",
+            side_effect=lambda m, task: _swap_forward_signature(m),
+        ):
+            export_pytorch(model, tmp_path / "model.onnx", config)
+
+        onnx_model = onnx.load(str(tmp_path / "model.onnx"))
+        input_shapes = {
+            tensor.name: tuple(dim.dim_value for dim in tensor.type.tensor_type.shape.dim)
+            for tensor in onnx_model.graph.input
+        }
+        assert input_shapes == {"narrow": (1, 3), "wide": (1, 5)}
 
     def test_get_export_args_preserves_configured_positional_names(self, tmp_path) -> None:
         """An explicit get_export_args protocol keeps config order authoritative."""

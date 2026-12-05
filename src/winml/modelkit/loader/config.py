@@ -317,6 +317,11 @@ def _resolve_hf_config_for_class(
     For single-model architectures (BERT, ResNet), ``base_config_key`` is empty
     and the parent config is returned unchanged.
 
+    Some checkpoints serialize a sub-config with an empty ``model_type`` (e.g.
+    ``"vision_config": {"model_type": ""}``), which shadows the sub-config
+    class's declared type. The resolved model_type then falls back to that
+    class-level ``model_type`` so export lookups key on the real sub-model type.
+
     Args:
         hf_config: Parent HuggingFace config (e.g., CLIPConfig).
         resolved_class: Model class (e.g., CLIPTextModelWithProjection).
@@ -329,12 +334,14 @@ def _resolve_hf_config_for_class(
 
     if isinstance(base_key, str) and base_key and hasattr(hf_config, base_key):
         hf_config = getattr(hf_config, base_key)
+        model_type = hf_config.model_type or getattr(type(hf_config), "model_type", "")
         logger.info(
             "Using sub-config '%s' (model_type='%s') for %s",
             base_key,
-            hf_config.model_type,
+            model_type,
             resolved_class.__name__,
         )
+        return hf_config, model_type
 
     return hf_config, hf_config.model_type
 

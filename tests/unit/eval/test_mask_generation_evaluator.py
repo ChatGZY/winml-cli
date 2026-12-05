@@ -480,3 +480,264 @@ class TestResolveProfile:
         sess = _StubSession([1, 3, "H", "W"])
         prof = _resolve_profile(_cfg("unknown/family"), sess)
         assert prof is SAM3_PROFILE
+
+
+# ----------------------------------------------------------------------
+# Decoder prompt I/O derived from the graph (point-only decoders)
+# ----------------------------------------------------------------------
+
+
+from winml.modelkit.eval.mask_generation_evaluator import (  # noqa: E402
+    _fit_point_prompt,
+    _input_np_dtype,
+    _PromptInputSpec,
+    _resolve_embedding_input_names,
+    _resolve_prompt_input_specs,
+)
+
+
+class _Node:
+    def __init__(self, name: str, shape, ort_type: str = "tensor(float)") -> None:
+        self.name = name
+        self.shape = shape
+        self.type = ort_type
+
+
+class _IOSession:
+    """ORT-session stand-in exposing declared inputs/outputs and recording feeds."""
+
+    def __init__(self, inputs, outputs=(), results=None) -> None:
+        self._inputs = list(inputs)
+        self._outputs = list(outputs)
+        self._results = results
+        self.feeds: list[dict[str, np.ndarray]] = []
+
+    def get_inputs(self):
+        return self._inputs
+
+    def get_outputs(self):
+        return self._outputs
+
+    def run(self, output_names, feed):
+        self.feeds.append(feed)
+        return self._results(feed)
+
+
+_EMB = (1, 256, 64, 64)
+
+
+def _point_only_decoder_inputs():
+    """Point-only split decoder: static prompt dims, int32 labels, no input_boxes."""
+    return [
+        _Node("input_points", [1, 3, 2, 2]),
+        _Node("input_labels", [1, 3, 2], "tensor(int32)"),
+        _Node("image_embeddings", list(_EMB)),
+        _Node("image_positional_embeddings", list(_EMB)),
+    ]
+
+
+def _box_decoder_inputs():
+    """SAM 2/3-style decoder: dynamic prompt dims, int64 labels, input_boxes port."""
+    return [
+        _Node("input_points", ["b", "p", "n", 2]),
+        _Node("input_labels", ["b", "p", "n"], "tensor(int64)"),
+        _Node("input_boxes", ["b", "nb", 4]),
+        _Node("image_embeddings.0", ["b", 32, 288, 288]),
+    ]
+
+
+class TestResolveEmbeddingInputNamesPromptMode:
+    _ENC_OUT = ("image_embeddings", "image_positional_embeddings")
+
+    def test_point_mode_accepts_decoder_without_input_boxes(self) -> None:
+        names = _resolve_embedding_input_names(
+            _IOSession(_point_only_decoder_inputs()), self._ENC_OUT, prompt_mode="point"
+        )
+        assert names == ("image_embeddings", "image_positional_embeddings")
+
+    def test_bbox_mode_still_requires_input_boxes(self) -> None:
+        with pytest.raises(ValueError, match="input_boxes"):
+            _resolve_embedding_input_names(
+                _IOSession(_point_only_decoder_inputs()), self._ENC_OUT, prompt_mode="bbox"
+            )
+
+    def test_default_mode_requires_input_boxes(self) -> None:
+        with pytest.raises(ValueError, match="input_boxes"):
+            _resolve_embedding_input_names(_IOSession(_point_only_decoder_inputs()), self._ENC_OUT)
+
+    @pytest.mark.parametrize("mode", ["bbox", "point"])
+    def test_box_decoders_unchanged(self, mode: str) -> None:
+        names = _resolve_embedding_input_names(
+            _IOSession(_box_decoder_inputs()), ("image_embeddings.0",), prompt_mode=mode
+        )
+        assert names == ("image_embeddings.0",)
+
+    def test_points_and_labels_always_required(self) -> None:
+        inputs = [n for n in _point_only_decoder_inputs() if n.name != "input_labels"]
+        with pytest.raises(ValueError, match="input_labels"):
+            _resolve_embedding_input_names(_IOSession(inputs), self._ENC_OUT, prompt_mode="point")
+
+
+class TestResolvePromptInputSpecs:
+    def test_only_declared_prompt_ports(self) -> None:
+        specs = _resolve_prompt_input_specs(_IOSession(_point_only_decoder_inputs()))
+        assert set(specs) == {"input_points", "input_labels"}
+        assert specs["input_points"].shape == (1, 3, 2, 2)
+        assert specs["input_points"].dtype == np.float32
+        assert specs["input_labels"].dtype == np.int32
+
+    def test_box_decoder_specs(self) -> None:
+        specs = _resolve_prompt_input_specs(_IOSession(_box_decoder_inputs()))
+        assert set(specs) == {"input_points", "input_labels", "input_boxes"}
+        assert specs["input_labels"].dtype == np.int64
+
+    def test_input_np_dtype(self) -> None:
+        sess = _IOSession([_Node("pixel_values", [1, 3, 8, 8], "tensor(float16)")])
+        assert _input_np_dtype(sess, "pixel_values") == np.float16
+        assert _input_np_dtype(sess, "absent") == np.float32
+
+
+class TestFitPointPrompt:
+    def _prompt(self):
+        points = np.array([[[[3.0, 4.0]]]], dtype=np.float32)
+        labels = np.ones((1, 1, 1), dtype=np.int64)
+        return points, labels
+
+    def test_pads_points_and_repeats_prompt_batch(self) -> None:
+        spec = _PromptInputSpec(shape=(1, 3, 2, 2), dtype=np.dtype(np.float32))
+        points, labels = _fit_point_prompt(*self._prompt(), spec)
+        assert points.shape == (1, 3, 2, 2)
+        assert labels.shape == (1, 3, 2)
+        for row in range(3):
+            np.testing.assert_array_equal(points[0, row], [[3.0, 4.0], [0.0, 0.0]])
+            np.testing.assert_array_equal(labels[0, row], [1, -1])
+
+    def test_dynamic_dims_untouched(self) -> None:
+        spec = _PromptInputSpec(shape=("b", "p", "n", 2), dtype=np.dtype(np.float32))
+        points, labels = _fit_point_prompt(*self._prompt(), spec)
+        assert points.shape == (1, 1, 1, 2)
+        assert labels.shape == (1, 1, 1)
+
+    def test_no_spec_untouched(self) -> None:
+        points, _labels = _fit_point_prompt(*self._prompt(), None)
+        assert points.shape == (1, 1, 1, 2)
+
+    def test_rejects_more_points_than_graph_accepts(self) -> None:
+        spec = _PromptInputSpec(shape=(1, 1, 1, 2), dtype=np.dtype(np.float32))
+        points = np.zeros((1, 1, 2, 2), dtype=np.float32)
+        labels = np.ones((1, 1, 2), dtype=np.int64)
+        with pytest.raises(ValueError, match="accepts 1 point"):
+            _fit_point_prompt(points, labels, spec)
+
+
+def _point_only_emb() -> dict[str, np.ndarray]:
+    return {
+        "image_embeddings": np.zeros(_EMB, dtype=np.float32),
+        "image_positional_embeddings": np.ones(_EMB, dtype=np.float32),
+    }
+
+
+class TestBuildDecoderInputsWithSpecs:
+    def test_point_only_decoder_feed(self) -> None:
+        specs = _resolve_prompt_input_specs(_IOSession(_point_only_decoder_inputs()))
+        feed = _build_decoder_inputs(
+            prompt={"point": [15, 25]},
+            prompt_mode="point",
+            scale_x=2.0,
+            scale_y=2.0,
+            emb=_point_only_emb(),
+            required_embed_names=("image_embeddings", "image_positional_embeddings"),
+            prompt_input_specs=specs,
+        )
+        assert set(feed) == {
+            "input_points",
+            "input_labels",
+            "image_embeddings",
+            "image_positional_embeddings",
+        }
+        assert feed["input_points"].shape == (1, 3, 2, 2)
+        np.testing.assert_array_almost_equal(feed["input_points"][0, 0, 0], [30.0, 50.0])
+        assert feed["input_labels"].dtype == np.int32
+        np.testing.assert_array_equal(feed["input_labels"][0, 0], [1, -1])
+
+    def test_box_decoder_feed_matches_legacy(self) -> None:
+        specs = _resolve_prompt_input_specs(_IOSession(_box_decoder_inputs()))
+        for mode, prompt in (("point", {"point": [15, 25]}), ("bbox", {"bbox": [1, 2, 3, 4]})):
+            kwargs = {
+                "prompt": prompt,
+                "prompt_mode": mode,
+                "scale_x": 2.0,
+                "scale_y": 3.0,
+                "emb": _fake_emb(),
+                "required_embed_names": ("image_embeddings.0",),
+            }
+            legacy = _build_decoder_inputs(**kwargs)
+            derived = _build_decoder_inputs(**kwargs, prompt_input_specs=specs)
+            assert set(derived) == set(legacy)
+            for name, value in legacy.items():
+                assert derived[name].dtype == value.dtype
+                np.testing.assert_array_equal(derived[name], value)
+
+    def test_bbox_prompt_rejected_without_box_port(self) -> None:
+        specs = _resolve_prompt_input_specs(_IOSession(_point_only_decoder_inputs()))
+        with pytest.raises(ValueError, match="input_boxes"):
+            _build_decoder_inputs(
+                prompt={"bbox": [0, 0, 1, 1]},
+                prompt_mode="bbox",
+                scale_x=1.0,
+                scale_y=1.0,
+                emb=_point_only_emb(),
+                required_embed_names=("image_embeddings", "image_positional_embeddings"),
+                prompt_input_specs=specs,
+            )
+
+
+class TestPredictWithPointOnlyDecoder:
+    """``_predict`` wires graph-derived prompt specs and encoder input dtype."""
+
+    def test_predict_feeds_declared_contract(self) -> None:
+        enc = _IOSession(
+            [_Node("pixel_values", [1, 3, 1024, 1024])],
+            [
+                _Node("image_embeddings", list(_EMB)),
+                _Node("image_positional_embeddings", list(_EMB)),
+            ],
+            results=lambda feed: [np.zeros(_EMB, np.float32), np.ones(_EMB, np.float32)],
+        )
+        low_res = np.full((1, 3, 3, 256, 256), -1.0, dtype=np.float32)
+        low_res[0, 0, 1] = 1.0  # best-IoU mask is all foreground
+        dec = _IOSession(
+            _point_only_decoder_inputs(),
+            [_Node("iou_scores", [1, 3, 3]), _Node("pred_masks", [1, 3, 3, 256, 256])],
+            results=lambda feed: [
+                np.array([[[0.1, 0.9, 0.2]] * 3], dtype=np.float32),
+                low_res,
+            ],
+        )
+        evaluator = object.__new__(WinMLMaskGenerationEvaluator)
+        evaluator._enc_sess = enc
+        evaluator._dec_sess = dec
+        evaluator._prompt_mode = "point"
+        evaluator._profile = SAM2_PROFILE
+        evaluator._encoder_input_name = "pixel_values"
+        evaluator._encoder_output_names = ("image_embeddings", "image_positional_embeddings")
+        evaluator._encoder_input_dtype = _input_np_dtype(enc, "pixel_values")
+        evaluator._decoder_output_names = ("iou_scores", "pred_masks")
+        evaluator._embedding_input_names = _resolve_embedding_input_names(
+            dec, ("image_embeddings", "image_positional_embeddings"), prompt_mode="point"
+        )
+        evaluator._decoder_prompt_specs = _resolve_prompt_input_specs(dec)
+
+        sample = {
+            "image": Image.new("RGB", (40, 20)),
+            "gt_mask": np.ones((20, 40), dtype=bool),
+            "prompt": {"point": [10, 5]},
+        }
+        pred = evaluator._predict(sample)
+
+        assert pred.shape == (20, 40)
+        assert pred.all()
+        (feed,) = dec.feeds
+        assert "input_boxes" not in feed
+        assert feed["input_points"].shape == (1, 3, 2, 2)
+        assert feed["input_labels"].dtype == np.int32
