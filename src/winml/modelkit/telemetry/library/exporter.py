@@ -215,8 +215,13 @@ class OneCollectorLogExporter(LogRecordExporter):
         """No-op: all exports are synchronous."""
         return True
 
-    def shutdown(self) -> None:
-        """Mark exporter as shut down and close the underlying HTTP session."""
+    def shutdown(self, timeout_millis: float = 30_000, **kwargs: object) -> None:
+        """Mark exporter as shut down and close the underlying HTTP session.
+
+        The parameters mirror ``LogRecordExporter.shutdown`` in
+        opentelemetry-sdk 1.46+; they are accepted for compatibility and
+        ignored, because closing the session does not block.
+        """
         self._shutdown = True
         try:
             self._session.close()

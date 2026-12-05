@@ -262,6 +262,15 @@ def test_shutdown_closes_session_and_blocks_further_exports(exporter):
         mock_post.assert_not_called()
 
 
+def test_shutdown_accepts_sdk_timeout_argument(exporter):
+    """The SDK processor may pass ``timeout_millis``; shutdown must accept it."""
+    close_called = MagicMock()
+    exporter._session.close = close_called
+
+    exporter.shutdown(timeout_millis=1_000)
+    close_called.assert_called_once()
+
+
 def test_export_empty_batch_is_noop(exporter):
     with patch.object(exporter._session, "post") as mock_post:
         assert exporter.export([]) == LogRecordExportResult.SUCCESS
