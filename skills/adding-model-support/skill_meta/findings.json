@@ -1604,7 +1604,7 @@
         "corrects": [],
         "reinstates": [],
         "refines": [],
-        "not_yet_tested_on": ["a winml-cli build that honors recipe quant.mode=fp16 on CPU without the CLI flag (candidate fix)", "whether an accelerator device (NPU/GPU) auto-resolves to fp16 so the flag is not needed there"]
+        "not_yet_tested_on": ["a winml-cli build that honors recipe quant.mode=fp16 on CPU without the CLI flag (candidate fix) - observed on ChatGZY/winml-cli develop de9acaeb, see _meta-129", "whether an accelerator device (NPU/GPU) auto-resolves to fp16 so the flag is not needed there"]
       },
       "mechanism_confirmed": true,
       "mechanism_notes": "Reproduced on three independent models: recipe fp16 -> fp32 artifact; adding --precision fp16 -> half-size fp16 artifact and perf banner flips to 'Model Precision: fp16'. The override is CPU-device auto-precision beating the recipe's quant.mode.",
@@ -3135,6 +3135,81 @@
       "mechanism_notes": "The repair changed only TYPE_CHECKING import/annotation/explicit None behavior; the exact workflow package invocation then passed and GitHub lint was green on c07a51ac.",
       "resolution": "DONE - producer and reviewer now enforce workflow-defined pre-push static checks in commit https://github.com/gim-home/ModelKitArtifacts/commit/cf7ceb0ef8c75c5d6f4fc8ac68192a36bebb5176, tracked by draft Lane A PR https://github.com/gim-home/ModelKitArtifacts/pull/350.",
       "last_updated": "2026-09-13"
+    },
+    {
+      "id": "_meta-129",
+      "trigger": "doc-code-drift | cli-surprise",
+      "title": "On ChatGZY/winml-cli develop, a recipe's quant.mode fp16 is honored without --precision; _meta-065's 'recipe alone yields fp32 on CPU' premise does not hold on this code line",
+      "observation": "facebook/sam-vit-base tester run at c53977b2 (base develop de9acaeb, winml 0.4.0, ORT 1.27.1). `winml build -c mask-generation_fp16_<role>_config.json -m facebook/sam-vit-base -o <out>` with no --precision produced model.onnx and model.onnx.data byte-identical to the same build with `--precision fp16` for the image-encoder (model.onnx sha256 3de8e147..., data 92cfbf96...) and model.onnx identical for the prompt-decoder (31a13e72...): FLOAT16 initializers, about half the fp32 size. Source: commands/build.py documents the precision option as 'With -c, applied only when --device or --precision is passed' and patches cfg.quant only when either flag is CLI-provided (the same block _meta-090 identifies). producer.md still said the recipe alone yields a full-size fp32 artifact on CPU.",
+      "rule_change": "producer.md fp16 bullet now says _meta-065's override is code-line dependent: keep --precision fp16 as the tuple build command (public-command contract _meta-116), and run one recipe-only control build (-c -m -o) per fp16 component. Byte-identical output proves the recipe alone owns fp16. A differing control is recorded as recipe-only precision drift and surfaced in the PR; the --precision build remains the tuple build. tester.md fp16 rule records the same control as supplementary evidence.",
+      "patch_site": "agents/producer.md fp16 bullet; agents/tester.md fp16 three-part proof rule",
+      "skill_edit": "agents/producer.md and agents/tester.md on skill-only branch chatgzy/skills-sam-vit-base-learnings (Lane A); commit and draft PR recorded in the facebook/sam-vit-base learner findings hand-off",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base @ fp16 image-encoder and prompt-decoder @ CPUExecutionProvider/cpu @ ChatGZY/winml-cli c53977b2 on develop de9acaeb: recipe-only vs --precision fp16 builds byte-identical"
+        ],
+        "falsified_on": [
+          "_meta-065 premise that recipe quant.mode fp16 alone yields fp32 on CPU (on this code line)"
+        ],
+        "refines": [
+          "_meta-065",
+          "_meta-090",
+          "_meta-108"
+        ],
+        "not_yet_tested_on": [
+          "microsoft/winml-cli main",
+          "NPU/GPU devices",
+          "recipes whose quant.mode differs from the --precision value"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "Do not delete --precision fp16 from public commands on the strength of this finding; other code lines still need it.",
+        "Byte identity must cover model.onnx and any external data file, not just initializer dtypes."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Confirmed by byte identity on two components and by the build.py option text and patch condition. Falsified if a recipe-only fp16 build on this code line emits FLOAT initializers.",
+      "resolution": "DONE - producer.md/tester.md edited on Lane A branch chatgzy/skills-sam-vit-base-learnings (see hand-off for commit/PR).",
+      "last_updated": "2026-12-04"
+    },
+    {
+      "id": "_meta-130",
+      "trigger": "doc-code-drift",
+      "title": "Contracts both require --precision fp16 and forbid CLI flags that repeat recipe-owned precision; define the matching flag as a required realization flag, not an override",
+      "observation": "During the facebook/sam-vit-base tester run, tester.md required fp16 builds to carry `--precision fp16` (three-part proof, public-command closure) while the recipe-invocation audit rejected CLI flags that 'repeat or override recipe-owned ... precision'; producer.md has the same conflict ('Never duplicate those recipe-owned values on the CLI' vs the fp16 bullet). The tester resolved it ad hoc by running both builds and showing byte identity, and flagged the tension for the learner. _meta-090 explains why the conflict matters: --precision is one of the flags that can rewrite cfg.quant.",
+      "rule_change": "tester.md recipe-invocation audit and producer.md recipe-semantics rule carve out exactly one exception: `--precision fp16` on a recipe whose quant.mode is fp16 is a required precision-realization flag. Record it in invocation_audit / recipe_owned_cli_overrides as required_precision_flag, not as an override. Any --precision value that differs from the recipe's quant.mode, and --device on a quant recipe, remain forbidden overrides. reviewer.md fp16 row checks the match.",
+      "patch_site": "agents/tester.md recipe-invocation audit; agents/producer.md recipe-semantics rule; agents/reviewer.md fp16 proof row",
+      "skill_edit": "agents/tester.md, agents/producer.md and agents/reviewer.md on skill-only branch chatgzy/skills-sam-vit-base-learnings (Lane A); commit and draft PR recorded in the facebook/sam-vit-base learner findings hand-off",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base tester verdict (tested head b1fb3d9f): recipe_invocation_audit.historical_fp16_audit and charter_tier_findings record the conflict and the byte-identity workaround"
+        ],
+        "falsified_on": [
+          "tester.md/producer.md recipe-override rules as internally consistent with the fp16 --precision requirement"
+        ],
+        "refines": [
+          "_meta-065",
+          "_meta-090",
+          "_meta-116"
+        ],
+        "not_yet_tested_on": [
+          "next fp16 tuple under the carve-out"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "The carve-out covers only fp16 with a matching recipe quant.mode; quantized recipes keep the _meta-090 rule (no --device/--precision)."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": false,
+      "mechanism_notes": "Contract-consistency edit; confirmed when the next fp16 tester run records required_precision_flag without a reviewer conflict.",
+      "resolution": "DONE - tester.md/producer.md/reviewer.md edited on Lane A branch chatgzy/skills-sam-vit-base-learnings (see hand-off for commit/PR).",
+      "last_updated": "2026-12-04"
     }
   ]
 }
