@@ -335,3 +335,112 @@ class TestWinMLWhisperModel:
         assert gc.max_new_tokens == MAX_TARGET_POSITIONS - 1
         assert gc.num_beams == 1
         assert gc.do_sample is False
+
+
+# =============================================================================
+# Intentional-change pin (charter r3): user-facing `winml config` outcome
+# =============================================================================
+
+
+class TestComponentTaskConfigPin:
+    """Pin the user-accepted whisper component-task behavior change.
+
+    Before this contribution, ``winml config --task feature-extraction`` on a
+    whisper checkpoint exported Optimum's full encoder-decoder graph (with a
+    ``decoder_input_ids`` input) and ``--task text2text-generation`` failed as
+    unsupported. Now ``feature-extraction`` is the encoder-only export and
+    ``text2text-generation`` is the static-cache decoder, matching the
+    bart/marian/t5 component-task semantics. A synthetic, non-checkpoint config
+    is written to disk so every expected shape is derived from that config.
+    """
+
+    @pytest.fixture()
+    def model_dir(self, whisper_config: WhisperConfig, tmp_path: Path) -> Path:
+        path = tmp_path / "whisper-synthetic"
+        whisper_config.save_pretrained(path)
+        return path
+
+    @staticmethod
+    def _run_config(model_dir: Path, output: Path, *task: str) -> None:
+        from click.testing import CliRunner
+
+        from winml.modelkit.commands.config import config as config_command
+
+        args = ["-m", str(model_dir), *task, "--ep", "cpu", "--device", "cpu", "-p", "fp32"]
+        result = CliRunner().invoke(config_command, [*args, "-o", str(output)])
+        assert result.exit_code == 0, result.output
+
+    @staticmethod
+    def _load(path: Path) -> dict:
+        import json
+
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_feature_extraction_exports_encoder_only(
+        self, model_dir: Path, tmp_path: Path, whisper_config: WhisperConfig, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        output = tmp_path / "encoder.json"
+        self._run_config(model_dir, output, "--task", "feature-extraction")
+
+        recipe = self._load(output)
+        assert recipe["loader"]["task"] == "feature-extraction"
+        assert recipe["loader"]["model_class"] == WhisperEncoderWrapper.__name__
+        inputs = {t["name"]: t["shape"] for t in recipe["export"]["input_tensors"]}
+        outputs = [t["name"] for t in recipe["export"]["output_tensors"]]
+        assert inputs == {
+            "input_features": [
+                1,
+                whisper_config.num_mel_bins,
+                whisper_encoder_frames(whisper_config),
+            ]
+        }
+        assert "decoder_input_ids" not in inputs
+        assert outputs == list(
+            WhisperEncoderIOConfig(whisper_config, task="feature-extraction").outputs
+        )
+
+    def test_text2text_generation_exports_cached_decoder(
+        self, model_dir: Path, tmp_path: Path, whisper_config: WhisperConfig, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        output = tmp_path / "decoder.json"
+        self._run_config(model_dir, output, "--task", "text2text-generation")
+
+        recipe = self._load(output)
+        assert recipe["loader"]["task"] == "text2text-generation"
+        assert recipe["loader"]["model_class"] == WhisperDecoderWrapper.__name__
+        onnx_config = WhisperDecoderIOConfig(whisper_config, task="text2text-generation")
+        inputs = {t["name"]: t["shape"] for t in recipe["export"]["input_tensors"]}
+        outputs = [t["name"] for t in recipe["export"]["output_tensors"]]
+        assert list(inputs) == list(onnx_config.inputs)
+        assert outputs == list(onnx_config.outputs)
+
+        head_dim = whisper_config.d_model // whisper_config.decoder_attention_heads
+        kv_shape = [
+            1,
+            whisper_config.decoder_attention_heads,
+            whisper_config.max_target_positions,
+            head_dim,
+        ]
+        assert inputs["decoder_input_ids"] == [1, 1]
+        assert inputs["encoder_hidden_states"] == [
+            1,
+            whisper_config.max_source_positions,
+            whisper_config.d_model,
+        ]
+        assert inputs["decoder_attention_mask"] == [1, whisper_config.max_target_positions]
+        kv_inputs = [name for name in inputs if name.startswith("past_")]
+        assert len(kv_inputs) == 2 * whisper_config.decoder_layers
+        assert all(inputs[name] == kv_shape for name in kv_inputs)
+
+    def test_no_task_fans_out_to_encoder_and_decoder(
+        self, model_dir: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        self._run_config(model_dir, tmp_path / "asr.json")
+
+        for component, sub_task in WinMLWhisperModel._SUB_MODEL_CONFIG.items():
+            recipe = self._load(tmp_path / f"asr_{component}.json")
+            assert recipe["loader"]["task"] == sub_task
+        assert not (tmp_path / "asr.json").exists()
