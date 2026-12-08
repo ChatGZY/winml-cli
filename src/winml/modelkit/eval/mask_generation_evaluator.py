@@ -172,7 +172,10 @@ class WinMLMaskGenerationEvaluator(WinMLEvaluator):
         self._embedding_input_names = _resolve_embedding_input_names(
             self._dec_sess,
             self._encoder_output_names,
+            prompt_mode=self._prompt_mode,
         )
+        self._decoder_prompt_specs = _resolve_prompt_input_specs(self._dec_sess)
+        self._encoder_input_dtype = _input_np_dtype(self._enc_sess, self._encoder_input_name)
         self._decoder_output_names = _resolve_decoder_output_names(self._dec_sess)
         # Pick the per-family preprocessing profile from the encoder's
         # static input shape (falling back to a model_id heuristic, then
@@ -320,7 +323,10 @@ class WinMLMaskGenerationEvaluator(WinMLEvaluator):
             self._profile,
             image,
         )
-        enc_out = self._enc_sess.run(None, {self._encoder_input_name: pixel_values})
+        enc_out = self._enc_sess.run(
+            None,
+            {self._encoder_input_name: pixel_values.astype(self._encoder_input_dtype)},
+        )
         emb = dict(zip(self._encoder_output_names, enc_out, strict=True))
 
         dec_inputs = _build_decoder_inputs(
@@ -330,6 +336,7 @@ class WinMLMaskGenerationEvaluator(WinMLEvaluator):
             scale_y=scale_y,
             emb=emb,
             required_embed_names=self._embedding_input_names,
+            prompt_input_specs=self._decoder_prompt_specs,
         )
         dec_out = self._dec_sess.run(
             list(self._decoder_output_names),
@@ -424,10 +431,18 @@ def _resolve_encoder_input_name(enc_sess: Any) -> str:
 def _resolve_embedding_input_names(
     dec_sess: Any,
     encoder_output_names: tuple[str, ...],
+    prompt_mode: str = "bbox",
 ) -> tuple[str, ...]:
-    """Match decoder embedding inputs to encoder output names."""
+    """Match decoder embedding inputs to encoder output names.
+
+    ``input_points`` / ``input_labels`` are always required. ``input_boxes``
+    is required only for bbox prompts: point-only decoder graphs (no box
+    input port) remain valid for ``prompt_mode="point"``.
+    """
     decoder_inputs = _node_names(dec_sess.get_inputs())
-    required_prompt_inputs = ("input_points", "input_labels", "input_boxes")
+    required_prompt_inputs: tuple[str, ...] = ("input_points", "input_labels")
+    if prompt_mode == "bbox":
+        required_prompt_inputs += ("input_boxes",)
     missing_prompt = [name for name in required_prompt_inputs if name not in decoder_inputs]
     if missing_prompt:
         raise ValueError(
@@ -455,6 +470,95 @@ def _resolve_decoder_output_names(dec_sess: Any) -> tuple[str, str]:
             f"Decoder ONNX session missing output(s) {missing}. Got outputs: {list(outputs)}."
         )
     return required
+
+
+# Decoder prompt inputs whose feed is derived from the graph's declared I/O.
+_PROMPT_INPUT_NAMES = ("input_points", "input_labels", "input_boxes")
+
+# Label for padded (absent) prompt points, per the decoder contract documented
+# in ``_build_decoder_inputs`` (1=foreground, 0=background, -1=padding/null).
+_PAD_POINT_LABEL = -1
+
+
+@dataclass(frozen=True)
+class _PromptInputSpec:
+    """Declared shape and numpy dtype of one decoder prompt input."""
+
+    shape: tuple[int | str | None, ...]
+    dtype: np.dtype[Any]
+
+
+def _ort_np_dtype(ort_type: str) -> np.dtype[Any]:
+    """Map an ORT tensor type string (e.g. ``tensor(int32)``) to a numpy dtype."""
+    from ..onnx import SupportedONNXType
+
+    return SupportedONNXType.from_onnx_type(ort_type).np_type
+
+
+def _input_np_dtype(sess: Any, name: str) -> np.dtype[Any]:
+    """Declared numpy dtype of a session input (float32 when undeclared)."""
+    for node in sess.get_inputs():
+        if node.name == name:
+            ort_type = getattr(node, "type", None)
+            if isinstance(ort_type, str):
+                return _ort_np_dtype(ort_type)
+    return np.dtype(np.float32)
+
+
+def _resolve_prompt_input_specs(dec_sess: Any) -> dict[str, _PromptInputSpec]:
+    """Collect declared shape/dtype for the decoder's prompt inputs.
+
+    Only prompt ports the graph actually declares are returned, so the feed
+    builder can omit absent ports (e.g. ``input_boxes`` on point-only
+    decoders) and honour static prompt shapes and integer label dtypes.
+    """
+    specs: dict[str, _PromptInputSpec] = {}
+    for node in dec_sess.get_inputs():
+        if node.name in _PROMPT_INPUT_NAMES:
+            specs[node.name] = _PromptInputSpec(
+                shape=tuple(node.shape),
+                dtype=_ort_np_dtype(node.type),
+            )
+    return specs
+
+
+def _static_dim(shape: tuple[int | str | None, ...], axis: int) -> int | None:
+    """Return ``shape[axis]`` when it is a static positive int, else ``None``."""
+    if len(shape) <= axis:
+        return None
+    dim = shape[axis]
+    return dim if isinstance(dim, int) and dim > 0 else None
+
+
+def _fit_point_prompt(
+    points: np.ndarray,
+    labels: np.ndarray,
+    points_spec: _PromptInputSpec | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit ``(1, 1, N, 2)`` points/labels to a decoder's static prompt shape.
+
+    A static points-per-prompt dim larger than ``N`` is filled with padding
+    points (coordinates 0, label ``_PAD_POINT_LABEL``); a static prompt-batch
+    dim larger than 1 repeats the prompt (the evaluator reads prompt 0).
+    Dynamic dims are left untouched.
+    """
+    if points_spec is None:
+        return points, labels
+    num_points = _static_dim(points_spec.shape, 2)
+    if num_points is not None and num_points != points.shape[2]:
+        if num_points < points.shape[2]:
+            raise ValueError(
+                f"Decoder input_points accepts {num_points} point(s) per prompt; "
+                f"the prompt has {points.shape[2]}."
+            )
+        pad = num_points - points.shape[2]
+        points = np.pad(points, ((0, 0), (0, 0), (0, pad), (0, 0)), constant_values=0)
+        labels = np.pad(labels, ((0, 0), (0, 0), (0, pad)), constant_values=_PAD_POINT_LABEL)
+    prompt_batch = _static_dim(points_spec.shape, 1)
+    if prompt_batch is not None and prompt_batch > points.shape[1]:
+        points = np.repeat(points, prompt_batch, axis=1)
+        labels = np.repeat(labels, prompt_batch, axis=1)
+    return points, labels
 
 
 def _preprocess_for_profile(
@@ -599,6 +703,7 @@ def _build_decoder_inputs(
         "image_embeddings.1",
         "image_embeddings.2",
     ),
+    prompt_input_specs: dict[str, _PromptInputSpec] | None = None,
 ) -> dict[str, np.ndarray]:
     """Assemble the decoder feed dict for bbox or point prompts.
 
@@ -615,6 +720,12 @@ def _build_decoder_inputs(
     not accept a zero-size box dim across all builds, so we pass a sentinel
     full-image box (rejected by SAM's prompt encoder via the all-foreground
     point) plus a single fg point.  This matches SAM 1/2 reference impls.
+
+    When ``prompt_input_specs`` (from :func:`_resolve_prompt_input_specs`) is
+    given, the feed follows the decoder graph's declared prompt I/O instead:
+    prompt ports the graph lacks are omitted (e.g. ``input_boxes`` on a
+    point-only decoder), static point dims are fitted via
+    :func:`_fit_point_prompt`, and each prompt tensor takes its declared dtype.
     """
     if prompt_mode == "bbox":
         x0, y0, x1, y1 = prompt["bbox"]
@@ -653,6 +764,17 @@ def _build_decoder_inputs(
         "input_labels": labels,
         "input_boxes": box,
     }
+    if prompt_input_specs is not None:
+        if prompt_mode == "bbox" and "input_boxes" not in prompt_input_specs:
+            raise ValueError("bbox prompts require a decoder with an `input_boxes` input.")
+        feed["input_points"], feed["input_labels"] = _fit_point_prompt(
+            points, labels, prompt_input_specs.get("input_points")
+        )
+        feed = {
+            name: value.astype(prompt_input_specs[name].dtype)
+            for name, value in feed.items()
+            if name in prompt_input_specs
+        }
     feed.update({name: emb[name] for name in required_embed_names})
     return feed
 

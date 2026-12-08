@@ -18,7 +18,8 @@ Patch targets (applied via Sam2ModelPatcher during export):
 
 Export coverage:
 - SAM2: image encoder, full model, mask-generation decoder wrapper
-- SAM v1: mask-generation decoder wrapper
+- SAM v1: mask-generation decoder wrapper, image encoder (split export paired
+  with Optimum's SamOnnxConfig prompt-encoder/mask-decoder half)
 
 Exports:
     Sam2NormalizedVisionConfig: NormalizedVisionConfig with 1024 image_size
@@ -26,6 +27,8 @@ Exports:
     Sam2IOConfig: ONNX config for SAM2 full model
     Sam2MaskGenerationIOConfig: ONNX config for SAM2 mask-generation wrapper
     SamMaskGenerationIOConfig: ONNX config for SAM v1 mask-generation wrapper
+    SamImageEncoder: SAM v1 image encoder export wrapper
+    SamImageEncoderIOConfig: ONNX config for SAM v1 image encoder
     Sam2ModelPatcher: Custom ModelPatcher for SAM2 export patches
     _patched_sam2_multiscale_block_forward: Patched forward (internal)
     _patched_sam2_prompt_encoder_forward: Patched forward (internal)
@@ -45,7 +48,7 @@ from optimum.utils.input_generators import (
     DummyInputGenerator,
     DummyVisionInputGenerator,
 )
-from transformers import Sam2Model, SamModel
+from transformers import Sam2Model, SamModel, SamVisionConfig
 
 from ...export import register_onnx_overwrite
 
@@ -247,6 +250,68 @@ class SAM2MaskGeneration(torch.nn.Module):
         return masks, iou_scores, low_res_masks
 
 
+class SamImageEncoder(torch.nn.Module):
+    """Export wrapper for the SAM v1 image encoder (vision_encoder component).
+
+    ``SamVisionModel`` alone cannot produce the image-wide positional
+    embeddings that the SAM v1 prompt-encoder/mask-decoder graph consumes
+    (``shared_image_embedding`` lives on ``SamModel``). This wrapper loads the
+    full ``SamModel`` checkpoint and exposes the split-encoder contract used by
+    Optimum's ``SamOnnxConfig`` split variant, so the encoder graph pairs with
+    the ``feature-extraction`` prompt-decoder graph by tensor name:
+
+        pixel_values [B, 3, H, W] -> image_embeddings [B, C, h, w]
+                                     image_positional_embeddings [B, C, h, w]
+
+    ``config_class`` is ``SamVisionConfig`` so the loader narrows the parent
+    ``SamConfig`` to its ``vision_config`` (model_type ``sam_vision_model``),
+    which routes ONNX export to ``SamImageEncoderIOConfig`` instead of the
+    vendor ``sam`` feature-extraction (prompt-decoder) config. Every shape is
+    derived from the checkpoint config, so this applies to all SAM v1 sizes.
+    """
+
+    config_class = SamVisionConfig
+    main_input_name = "pixel_values"
+
+    def __init__(self, sam_model: SamModel) -> None:
+        super().__init__()
+        self.vision_encoder = sam_model.vision_encoder
+        self.shared_image_embedding = sam_model.shared_image_embedding
+        self.image_embedding_size = int(sam_model.config.prompt_encoder_config.image_embedding_size)
+        self.config = sam_model.config.vision_config
+
+    @classmethod
+    def from_pretrained(cls, model_name_or_path: str, **kwargs: Any) -> SamImageEncoder:
+        """Load from a HuggingFace SamModel checkpoint."""
+        # The loader passes the narrowed SamVisionConfig as ``config``; the
+        # wrapper needs the full SamConfig (prompt encoder + shared embedding),
+        # so let SamModel resolve its own config from the checkpoint.
+        kwargs.pop("config", None)
+        sam_model = SamModel.from_pretrained(model_name_or_path, **kwargs)
+        return cls(sam_model)
+
+    def _get_image_positional_embeddings(self, batch_size: int) -> torch.Tensor:
+        """Replicates SamModel.get_image_wide_positional_embeddings()."""
+        size = self.image_embedding_size
+        pos_emb = cast("torch.Tensor", self.shared_image_embedding.positional_embedding)
+        grid = torch.ones((size, size), device=pos_emb.device, dtype=pos_emb.dtype)
+        y_embed = (grid.cumsum(dim=0) - 0.5) / size
+        x_embed = (grid.cumsum(dim=1) - 0.5) / size
+        positional_embedding = self.shared_image_embedding(torch.stack([x_embed, y_embed], dim=-1))
+        positional_embedding = positional_embedding.permute(2, 0, 1).unsqueeze(0)
+        return cast("torch.Tensor", positional_embedding.repeat(batch_size, 1, 1, 1))
+
+    def forward(self, pixel_values: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Encode an image into SAM v1 image + positional embeddings."""
+        image_embeddings = self.vision_encoder(pixel_values)[0]
+        return {
+            "image_embeddings": image_embeddings,
+            "image_positional_embeddings": self._get_image_positional_embeddings(
+                pixel_values.shape[0]
+            ),
+        }
+
+
 class SAMMaskGeneration(torch.nn.Module):
     """Export wrapper for SAM v1 mask generation (decoder portion).
 
@@ -386,10 +451,20 @@ class SAMMaskGeneration(torch.nn.Module):
 # remain so users can opt in via --task feature-extraction /
 # image-feature-extraction (the latter routes perf pipeline to ImageDataset).
 # Users wanting the full encoder+decoder monolith use --task image-segmentation.
+#
+# SAM v1 split export (the {image-encoder, prompt-decoder} pair consumed by the
+# mask-generation evaluator): --task image-feature-extraction builds the image
+# encoder (SamImageEncoder), while --task feature-extraction keeps Optimum's
+# SamOnnxConfig split prompt-encoder/mask-decoder graph. The two graphs share
+# the image_embeddings / image_positional_embeddings tensor names. The encoder's
+# loader config is narrowed to SamVisionConfig, so recipes record model_type
+# sam_vision_model; the second key lets those recipes resolve the wrapper again.
 
 MODEL_CLASS_MAPPING: dict[tuple[str, str | None], type] = {
     ("sam", None): SAMMaskGeneration,
     ("sam", "mask-generation"): SAMMaskGeneration,
+    ("sam", "image-feature-extraction"): SamImageEncoder,
+    ("sam-vision-model", "image-feature-extraction"): SamImageEncoder,
     ("sam2", None): SAM2MaskGeneration,
     ("sam2", "image-segmentation"): Sam2Model,
     ("sam2", "feature-extraction"): Sam2VisionEncoder,
@@ -1077,6 +1152,41 @@ class SamMaskGenerationIOConfig(OnnxConfig):  # type: ignore[misc]  # optimum ba
         }
 
 
+# -----------------------------------------------------------------------------
+# Image encoder export (SamImageEncoder wrapper) - SAM v1
+# -----------------------------------------------------------------------------
+# SamImageEncoder narrows the loader config to SamVisionConfig, whose
+# model_type is "sam_vision_model"; registering under that type keeps the
+# vendor ("sam", "feature-extraction") prompt-decoder config untouched.
+@register_onnx_overwrite("sam_vision_model", "feature-extraction", library_name="transformers")
+class SamImageEncoderIOConfig(OnnxConfig):  # type: ignore[misc]  # optimum base is untyped
+    """ONNX config for SamImageEncoder (SAM v1 image encoder).
+
+    Inputs:
+        - pixel_values: {0: "batch_size"} [B, 3, image_size, image_size]
+
+    Outputs (names match the SAM v1 split prompt-decoder inputs):
+        - image_embeddings:            {0: "batch_size"} [B, C, h, w]
+        - image_positional_embeddings: {0: "batch_size"} [B, C, h, w]
+    """
+
+    NORMALIZED_CONFIG_CLASS = NormalizedVisionConfig
+    DUMMY_INPUT_GENERATOR_CLASSES = (DummyVisionInputGenerator,)
+
+    @property
+    def inputs(self) -> dict[str, dict[int, str]]:
+        """Return input tensors for the SAM v1 image encoder."""
+        return {"pixel_values": {0: "batch_size"}}
+
+    @property
+    def outputs(self) -> dict[str, dict[int, str]]:
+        """Return output tensors for the SAM v1 image encoder."""
+        return {
+            "image_embeddings": {0: "batch_size"},
+            "image_positional_embeddings": {0: "batch_size"},
+        }
+
+
 __all__ = [
     "MODEL_CLASS_MAPPING",
     "SAM2MaskGeneration",
@@ -1086,6 +1196,8 @@ __all__ = [
     "Sam2MaskGenerationIOConfig",
     "Sam2ModelPatcher",
     "Sam2NormalizedVisionConfig",
+    "SamImageEncoder",
+    "SamImageEncoderIOConfig",
     "SamMaskGenerationIOConfig",
     "_patched_sam2_multiscale_block_forward",
     "_patched_sam2_prompt_encoder_forward",
