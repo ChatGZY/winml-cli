@@ -2,8 +2,8 @@
   "_meta": {
     "family": "sam",
     "hf_model_type": "sam",
-    "models_tested": ["Xenova/slimsam-77-uniform"],
-    "last_updated": "2026-07-19",
+    "models_tested": ["Xenova/slimsam-77-uniform", "facebook/sam-vit-base"],
+    "last_updated": "2026-12-04",
     "epistemics_warning": "Observational findings, not ground truth. Re-validate on new checkpoints / ORT versions / EPs before relying on a finding to skip work."
   },
   "findings": [
@@ -132,7 +132,7 @@
           "Xenova/slimsam-77-uniform @ fp32 @ CPUExecutionProvider/cpu @ WinML 0.2.0",
           "Xenova/slimsam-77-uniform @ fp16 @ CPUExecutionProvider/cpu @ WinML 0.2.0"
         ],
-        "falsified_on": [],
+        "falsified_on": ["facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f @ fp16 @ CPUExecutionProvider/cpu @ ORT 1.27.1 @ PyTorch-exported image-encoder + prompt-decoder: default ORT_ENABLE_ALL sessions create and produce finite outputs (see sam-010)"],
         "not_yet_tested_on": ["newer ORT optimizer builds", "GPU/NPU providers"]
       },
       "effort_tier_required": "L2",
@@ -224,6 +224,122 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "The tester validated four complete analyzer payloads, 11 results per artifact, component mapping against the frozen profile, and exact model-wide operator histograms.",
       "last_updated": "2026-07-19"
+    },
+    {
+      "id": "sam-007",
+      "title": "SAM v1 PyTorch checkpoints ship as a two-recipe {image-encoder, prompt-decoder} composite; fp32 reaches L3 on CPU",
+      "observation": "facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f on ChatGZY/winml-cli develop de9acaeb plus PR branch model/facebook-sam-vit-base (bf051af3 export input-name binding, d90899bb SAM v1 image-encoder export + evaluator decoder-I/O generalization, c53977b2 recipes, b1fb3d9f fp16 recipe removal). Baseline develop built only the SAMMaskGeneration decoder (no pixel_values, 601 nodes) and `winml eval --task mask-generation` was CLI-BLOCKED (no encoder; evaluator hard-required input_boxes). Candidate: image-encoder recipe loader {task: image-feature-extraction, model_class: SamImageEncoder, model_type: sam_vision_model}, pixel_values f32[1,3,1024,1024] -> image_embeddings and image_positional_embeddings f32[1,256,64,64], 524 nodes, 179 FLOAT initializers, 371,698,688 B external data; export_htp_metadata total_parameters 89,670,912, total_modules 131, modules_traced 55, children [SamPositionalEmbedding, SamVisionEncoder]. Prompt-decoder recipe loader {task: feature-extraction, model_class: AutoModel, model_type: sam} (vendor SamOnnxConfig prompt_encoder_mask_decoder half), inputs image_positional_embeddings, image_embeddings, input_points f32[1,3,2,2], input_labels int32[1,3,2] -> iou_scores, pred_masks; 558 nodes; export_htp_metadata total_parameters 93,735,472 (whole SamModel loaded), total_modules 241, modules_traced 22, children [SamMaskDecoder, SamPromptEncoder]. Autoconf filled optim {} -> encoder {gelu_fusion, highdimRTR_lowdimRTR, matmul_add_fusion}, decoder {gelu_fusion, matmul_add_fusion}. CPU EP, ORT 1.27.1, i7-14700KF: L1 perf fp32 encoder mean 3099.2 ms, decoder 63.6 ms (100 iters, random inputs). L2 vs PyTorch SamModel fp32 on 2 pinned rows: embedding cosine >= 0.999999999999, pred_masks max-abs <= 6.1e-3, iou max-abs <= 3.4e-5, best-mask IoU 1.0. L3 final-SHA b1fb3d9f FP32 CPU functional smoke on mattmdjaga/human_parsing_dataset@db120bb5c18c146a8fbd2160f7575a288269fe7d, 2 rows --no-shuffle, prompt_mode=point: mIoU 0.5755 / Dice 0.6919, 0 skipped (functional smoke, not accuracy).",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f @ fp32 @ CPUExecutionProvider/cpu @ ORT 1.27.1 @ ChatGZY/winml-cli b1fb3d9f"
+        ],
+        "falsified_on": [],
+        "not_yet_tested_on": [
+          "facebook/sam-vit-large, facebook/sam-vit-huge, medsam (same model_type, untested)",
+          "box or mask prompts through the split decoder",
+          "GPU/NPU execution providers",
+          "the published-ONNX composite discovery of sam-001 on this develop code line (that code is absent on develop)"
+        ]
+      },
+      "effort_tier_required": "L2",
+      "goal_tier_reached": "L3",
+      "recipe_template": "examples/recipes/facebook_sam-vit-base/cpu/cpu/mask-generation_fp32_<image-encoder|prompt-decoder>_config.json",
+      "gotchas": [
+        "On develop, `winml config -t feature-extraction` and `-t image-feature-extraction` without the encoder change both resolve the vendor decoder half, never pixel_values; a recipe alone cannot create the encoder graph.",
+        "The default no-recipe `winml build -m facebook/sam-vit-base` stays the SAMMaskGeneration decoder; keep that default unchanged when adding the composite path.",
+        "The decoder loads the whole SamModel (93.7M params reported by HTP metadata) even though only prompt encoder + mask decoder are exported; do not read total_parameters as the decoder size.",
+        "SAMMaskGeneration decoder outputs carry NonZero-derived symbolic dims; check output shapes on real prompts.",
+        "HF xet download of model.safetensors can stall; HF_HUB_DISABLE_XET=1 snapshot_download at the pinned revision completed."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Fresh tester rebuild at b1fb3d9f was byte-identical to c53977b2 for both fp32 components; L3 was independently reproduced with SamProcessor preprocessing (mIoU 0.5760, difference explained by SAM2_PROFILE vs SamProcessor resize).",
+      "last_updated": "2026-12-04"
+    },
+    {
+      "id": "sam-008",
+      "title": "SAM v1 CPU fp16 prompt-decoder fails L2 parity because fp16 rounds absolute-pixel input_points; no recipe-level fp16 field repairs it",
+      "observation": "facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f, tuple (CPUExecutionProvider, cpu, fp16), recipes mask-generation_fp16_<role>_config.json at c53977b2 (quant.mode fp16, fp16_keep_io_types true; removed in b1fb3d9f). L0 PASS (encoder 178 FLOAT16 initializers, external data 187,944,448 B = 0.506x fp32; decoder 137 FLOAT16, 0.500x) and L1 PASS (encoder 4040.3 ms, decoder 79.2 ms; slower than fp32 on this CPU). L2 vs PyTorch fp32 against bounds frozen before execution (fp16 pred_masks max-abs <= 2.0): row 0 pred_masks max-abs 8.6034 FAIL (cosine 0.99917, best-mask IoU 0.9946, iou max-abs 0.0201 all pass); row 1 passes. Isolation: fp16 encoder + fp32 decoder 0.4307; fp32 encoder + fp16 decoder 10.10. Root cause: the fp16 pass casts graph input input_points (absolute pixel coordinates in the 1024 frame) to fp16 at the boundary, rounding (447.365, 496.64) to (447.25, 496.75); the Sin/Cos Fourier point encoding amplifies it. fp32 decoder fed only fp16-rounded points: 7.58 (exact points 0.43). Recipe sweep (more than 15 fp16_op_block_list variants): best 7.07 (Softmax added); blocking MatMul/Gemm/Sin+Cos/Add/Mul/Div or the coordinate chain fails winml conversion validation. Diagnostic oracle keeping the 18-node input_points -> Sin/Cos subgraph in true fp32: row 0 0.9019, row 1 0.2123 (within every bound). Fixing it needs a shared fp16-pass capability; the user chose to ship fp32 only and report the tuple EXHAUSTED-FAIL.",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f @ fp16 @ CPUExecutionProvider/cpu @ ORT 1.27.1 @ ChatGZY/winml-cli c53977b2 (prompt-decoder)"
+        ],
+        "falsified_on": [],
+        "not_yet_tested_on": [
+          "Xenova/slimsam-77-uniform pred_masks max-abs (sam-004 gated only IoU/Dice/cosine, which also pass here: mask cosine 0.99986 there vs 0.99917 here)",
+          "GPU/NPU fp16 kernels",
+          "a winml fp16 pass with an input-rooted fp32 option (https://github.com/ChatGZY/winml-cli/issues/2)"
+        ]
+      },
+      "effort_tier_required": "L2",
+      "goal_tier_reached": "L1",
+      "recipe_template": "n/a (no fp16 recipe ships; failed candidates removed in b1fb3d9f)",
+      "gotchas": [
+        "IoU/Dice/cosine gates alone do not catch this: max-abs on large-magnitude background logits does. Freeze a max-abs bound for fp16 SAM decoders.",
+        "fp16_keep_io_types=false does not help: the input is then declared float16, which is the same rounding the boundary Cast applies.",
+        "An op/node block list re-casts the already-rounded fp16 value; it cannot restore input precision.",
+        "Do not relabel an fp16 encoder + fp32 decoder pair as the fp16 tuple; it is a mixed-precision artifact (fp16 encoder + fp32 decoder measured 0.43)."
+      ],
+      "feature_gaps_filed": [
+        "https://github.com/ChatGZY/winml-cli/issues/2 - fp16 conversion: option to keep selected float graph inputs (and their input-rooted subgraph) in fp32"
+      ],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Confirmed by three diagnostic oracles on the same pinned inputs: rounding only the input points reproduces the failure on an fp32 decoder; keeping the decoder tail in fp32 does not change it (8.60/8.60/8.63); keeping only the input-rooted subgraph in fp32 removes it (0.90). Falsified if a converter that keeps input_points in fp32 still misses the bound.",
+      "last_updated": "2026-12-04"
+    },
+    {
+      "id": "sam-009",
+      "title": "SAM v1 static analysis: encoder Pad is partial on most accelerator EPs; decoder Div/Mul unsupported on OpenVINO",
+      "observation": "winml analyze --ep all --device all (public rules v0.4.0) on the facebook/sam-vit-base fp32 artifacts at c53977b2 (byte-identical at b1fb3d9f): exit 1 = ANALYZE-PARTIAL-SUCCESS with complete JSON, 13 EP/device rows per artifact. Image-encoder: 524 ops / 16 types (Reshape 160, Transpose 58, Add 49, Gemm 48); partial Pad on NvTensorRTRTX/GPU, OpenVINO CPU/GPU/NPU and QNN GPU/NPU (window padding); QNN/GPU unsupported Add; Einsum/Reshape (relative-position attention) unknown. 395 nodes mapped to breakdown components, 129 unmapped (optimizer-rewritten). Prompt-decoder: 558 ops / 28 types (Gather 105, Unsqueeze 85, Add 61, MatMul 58); OpenVINO CPU/GPU/NPU unsupported Div, Mul; NonZero/GatherND/ScatterND instances unknown (dynamic shapes). 543 mapped, 15 unmapped. CPU, CUDA, DML, MIGraphX, TensorRT, WinMLCG and VitisAI rows are all-unknown (no rules). runtime_support=false for every row.",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base @ fp32 image-encoder and prompt-decoder @ 13 static EP/device rows @ public rules v0.4.0"
+        ],
+        "falsified_on": [],
+        "not_yet_tested_on": [
+          "runtime execution on any non-CPU EP",
+          "fp16 artifacts' runtime support"
+        ]
+      },
+      "effort_tier_required": "L2",
+      "goal_tier_reached": "L3",
+      "recipe_template": "examples/recipes/facebook_sam-vit-base/cpu/cpu/mask-generation_fp32_<image-encoder|prompt-decoder>_config.json",
+      "gotchas": [
+        "`--ep all` without `--device all` resolved only GPU rows (8); use `--device all` for the full matrix.",
+        "Static rule rows are not runtime evidence; do not promote partial/unsupported counts to measured EP behavior."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Counts read from the tester's complete analyze JSON and the component join against the frozen model-breakdown.",
+      "last_updated": "2026-12-04"
+    },
+    {
+      "id": "sam-010",
+      "title": "PyTorch-exported SAM v1 fp16 graphs create default ORT CPU sessions on ORT 1.27.1 (sam-003 optimizer caveat not reproduced)",
+      "observation": "facebook/sam-vit-base fp16 image-encoder and prompt-decoder built by winml from the PyTorch checkpoint at c53977b2 (FLOAT16 initializers, keep-io Casts at the boundary) created CPUExecutionProvider sessions at default SessionOptions (ORT_ENABLE_ALL) and at ORT_DISABLE_ALL, and produced finite outputs; standard `winml perf` exited 0 for both. sam-003 recorded InsertedPrecisionFreeCast/SimplifiedLayerNormFusion init failures for Xenova/slimsam-77-uniform's published ONNX converted on WinML 0.2.0; the difference may be the ORT version, the graph source (published ONNX vs winml PyTorch export) or both, which this run does not separate.",
+      "scope": {
+        "validated_on": [
+          "facebook/sam-vit-base@70c1a07f894ebb5b307fd9eaaee97b9dfc16068f @ fp16 @ CPUExecutionProvider/cpu @ ORT 1.27.1 @ ChatGZY/winml-cli c53977b2"
+        ],
+        "falsified_on": [],
+        "refines": [
+          "sam-003"
+        ],
+        "not_yet_tested_on": [
+          "Xenova/slimsam-77-uniform on ORT 1.27.1",
+          "GPU/NPU providers"
+        ]
+      },
+      "effort_tier_required": "L2",
+      "goal_tier_reached": "L1",
+      "recipe_template": "n/a (fp16 recipe not shipped; see sam-008)",
+      "gotchas": [
+        "Still check default-ORT session creation for every SAM fp16 artifact; do not assume either outcome."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": false,
+      "mechanism_notes": "Observation only; the cause of the difference from sam-003 is not isolated.",
+      "last_updated": "2026-12-04"
     }
   ]
 }
