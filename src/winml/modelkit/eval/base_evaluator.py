@@ -117,6 +117,8 @@ class WinMLEvaluator:
                 f"Failed to load dataset '{ds.path}' (name={ds.name!r}, split='{ds.split}'): {e}",
             ) from e
 
+        dataset = self.prepare_source_dataset(dataset)
+
         if ds.streaming:
             if ds.shuffle:
                 dataset = dataset.shuffle(seed=ds.seed)
@@ -140,6 +142,15 @@ class WinMLEvaluator:
             self.config.dataset.columns_mapping,
         )
         return self.align_labels(dataset, ds)
+
+    def prepare_source_dataset(self, dataset: Any) -> Any:
+        """Adjust the loaded dataset before shuffling and sampling.
+
+        Called once on the freshly loaded (possibly streaming) dataset, before
+        any row is materialized. The default is a no-op; subclasses override it
+        to change feature decoding (e.g. keep raw media bytes undecoded).
+        """
+        return dataset
 
     def prepare_pipeline(self) -> Pipeline:
         """Create HF pipeline for inference. Subclasses override to configure."""

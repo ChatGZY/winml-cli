@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .spearman_correlation import SpearmanCorrelationMetric
     from .tensor_similarity import TensorSimilarityMetric
     from .top_k_accuracy import TopKAccuracyMetric
+    from .word_error_rate import WordErrorRateMetric
 
 
 # All metric classes are loaded on first attribute access so that importing
@@ -41,6 +42,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "SpearmanCorrelationMetric": ".spearman_correlation:SpearmanCorrelationMetric",
     "TensorSimilarityMetric": ".tensor_similarity:TensorSimilarityMetric",
     "TopKAccuracyMetric": ".top_k_accuracy:TopKAccuracyMetric",
+    "WordErrorRateMetric": ".word_error_rate:WordErrorRateMetric",
 }
 
 
@@ -73,4 +75,5 @@ __all__ = [
     "SpearmanCorrelationMetric",
     "TensorSimilarityMetric",
     "TopKAccuracyMetric",
+    "WordErrorRateMetric",
 ]
