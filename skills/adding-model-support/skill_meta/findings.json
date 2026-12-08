@@ -2,7 +2,7 @@
   "_meta": {
     "family": "_meta",
     "purpose": "Methodology-level findings about this skill itself. Not a model family. Lives alongside per-family files so the dialectical record covers the framework too.",
-  "last_updated": "2026-08-27 (_meta-111 through _meta-114: stream-agnostic build completion, execution-input sealing, CI environment equivalence, and EXHAUSTED-FAIL tuples)",
+  "last_updated": "2026-12-08 (_meta-127 through _meta-130: scale-aware L2 max-abs bounds, isolated CI-parity partitions, git-backed parent checkouts, committed L2 harness)",
     "architecture_note": "This skill was refactored from a two-agent (producer + reviewer/REVIEW.md) into a six-agent pipeline, driven by an orchestrator (seven role files total under agents/). Role-to-step map: orchestrator is the entry point + loop driver + per-model isolation owner (_meta-043/_meta-044), planner owns Step 0/1/1b, producer owns Step 2/3/5, tester owns the Goal-ladder march, learner owns Step 4/4b/4c, explainer owns Step 6/7, reviewer is the independent post-PR verifier (formerly REVIEW.md). Historical findings below were written under the old structure; their terminology has been migrated but the dialectical reasoning that motivated the split is preserved.",
     "epistemics_warning": "These are observations about the skill (SKILL.md + the six agent role files under agents/), not about any model. Update when the skill's own claims are refuted."
   },
@@ -189,7 +189,7 @@
       "title": "Optimum-coverage probe is NECESSARY but NOT SUFFICIENT — vendor coverage does not imply a build will succeed",
       "observation": "Iter-5 trial (2026-06-22 PM) ran the new producer/reviewer split (now the six-agent pipeline) against the iter-1 candidate sheet. facebook/bart-large-mnli, classified as L0\u2605 by iter-4's Optimum-coverage probe (vendor BartOnnxConfig covers text-classification), build FAILED at the export stage with `Error: Build failed: index -1 is out of bounds for dimension 1 with size 0`. Root-cause hypothesis (bart-003): BartForSequenceClassification.forward pools encoder hidden state at the last eos_token_id position; random int32 dummy input never contains an eos token; nonzero() returns empty; [-1] indexing throws. The Optimum-coverage probe answers 'does the OnnxConfig exist?' \u2014 it does NOT answer 'does the DummyInputGenerator produce inputs that exercise the forward without tripping checkpoint-specific assertions?'. SKILL.md Step 1's verdict table maps probe results to Effort tiers, but those Effort tiers are LOWER BOUNDS \u2014 a probe-says-L0\u2605 contribution can still be effectively L1 if the upstream DummyInputGenerator is wrong.",
       "scope": {
-        "validated_on": ["facebook/bart-large-mnli @ text-classification @ cpu (2026-06-22 PM, bart-003)"],
+        "validated_on": ["facebook/bart-large-mnli @ text-classification @ cpu (2026-06-22 PM, bart-003)", "openai/whisper-tiny @ automatic-speech-recognition @ cpu, develop de9acaeb (2026-12-07): probe VENDOR-ONLY and the vendor export builds, but as a monolithic uncached graph (decoder_input_ids [1,16]) that cannot generate; planner correctly kept Effort L2 for the split encoder/cached decoder plus ASR evaluator (charter_r1..r3 effort L2, no bounce)"],
         "falsified_on": [],
         "refines": ["_meta-004"],
         "not_yet_tested_on": ["other eos-pooling NLI checkpoints (xlm-roberta-large-xnli, deberta-v3-large-mnli) \u2014 do they hit the same dummy-input issue?"]
@@ -3135,6 +3135,157 @@
       "mechanism_notes": "The repair changed only TYPE_CHECKING import/annotation/explicit None behavior; the exact workflow package invocation then passed and GitHub lint was green on c07a51ac.",
       "resolution": "DONE - producer and reviewer now enforce workflow-defined pre-push static checks in commit https://github.com/gim-home/ModelKitArtifacts/commit/cf7ceb0ef8c75c5d6f4fc8ac68192a36bebb5176, tracked by draft Lane A PR https://github.com/gim-home/ModelKitArtifacts/pull/350.",
       "last_updated": "2026-09-13"
+    },
+    {
+      "id": "_meta-127",
+      "trigger": "reviewer-gap",
+      "title": "An absolute default encoder max-abs bound is not scale-aware and produced a false L2 FAIL on large-magnitude encoder states",
+      "observation": "openai/whisper-tiny @ 169d4a43, candidate 6e8542d1, CPUExecutionProvider, onnxruntime-windowsml 1.27.1.202607110137. Tester r1 froze encoder bounds before execution using the contract's suggested encoder default: fp32 max-abs <= 1e-3, and a widened fp16 max-abs <= 0.1. Bounds file sha256 2a1507ba. r1 observed fp32 max-abs 0.0017266/0.0010662 and fp16 0.48232/0.90197, so L2 was recorded as FAIL (verdict_table sha256 809e0c12). Every other gate passed with wide margin: encoder cosine fp32 >= 0.99999999998 and fp16 >= 0.999995, teacher-forced decoder-logit bounds, and exact greedy token parity on 2 LibriSpeech rows for both precisions. A reference-only diagnostic showed encoder_hidden_states are not unit-scale: max |ref| 17.42/17.40, std 1.29/1.27. Relative max-abs was 9.9e-5/6.1e-5 for fp32 and 2.8e-2/5.2e-2 for fp16. At magnitude 17.4, an absolute 1e-3 equals a relative 5.7e-5, tighter than fp32 reduction-order noise. The fp16 ulp at magnitude 16 is 0.0156. The user approved scale-relative bounds after the fact (charter r3 acceptance_policy, sha256 d6530ab0, disclosed as post-hoc). The r1 FAIL stays immutable. Tester r2b/r2c/r2d then passed under the new bounds with identical raw numbers. Root cause in the contract: tester.md L2 and the reviewer.md Goal-L2 row stated 'encoder cosine ~1.0 + max-abs <= 1e-3' as sufficient, with no reference to the magnitude of the compared tensor.",
+      "rule_change": "Tester freezes max-abs bounds in a scale-aware form: relative max(|onnx-ref|)/max(|ref|) per row, or an absolute bound justified from the reference tensor's own magnitude measured on the PyTorch side only, before looking at ONNX output. Every elementwise bound is paired with cosine and a task-decision gate (argmax or exact greedy tokens). Reviewer accepts encoder L2 on cosine plus a scale-aware max-abs and requests changes when frozen absolute bounds have no recorded reference magnitude. A user-approved post-hoc bound change must disclose the original bounds and results and must not relabel the earlier FAIL.",
+      "patch_site": "agents/tester.md L2 section and composite seq2seq bullet; agents/reviewer.md Goal-L2 row",
+      "skill_edit": "agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "scope": {
+        "validated_on": [
+          "openai/whisper-tiny @ fp32 @ CPUExecutionProvider: absolute 1e-3 missed (0.0017266/0.0010662) while relative 9.9e-5/6.1e-5 and greedy tokens exact (tester_r1_6e8542d1 vs tester_r2d_31496d67)",
+          "openai/whisper-tiny @ fp16 @ CPUExecutionProvider: absolute 0.1 missed (0.482/0.902) while relative 2.8e-2/5.2e-2, cosine >= 0.999995 and greedy tokens exact"
+        ],
+        "falsified_on": [
+          "An absolute encoder max-abs <= 1e-3 is a universally sufficient fp32 encoder parity bound"
+        ],
+        "refines": [
+          "_meta-119"
+        ],
+        "not_yet_tested_on": [
+          "decoder-only LLM hidden states with large outlier channels",
+          "vision encoders with unnormalized feature maps",
+          "quantized w8a8/w8a16 tuples"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "Measure reference magnitude without the ONNX side so the bound stays pre-registered and is not tuned to observed error.",
+        "Relative bounds can hide localized errors on tiny-magnitude tensors; keep cosine and a task-decision gate alongside them."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Same raw measurements PASS under the relative policy and FAIL under the absolute default (r1 vs r2d identical encoder numbers). The magnitude diagnostic (tester_r1_6e8542d1/l2/diag_encoder_magnitude.json) shows the error scales with activation magnitude, and exact greedy token parity shows the error is not task-visible.",
+      "resolution": "DONE - tester.md and reviewer.md now require scale-aware max-abs bounds, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "last_updated": "2026-12-08"
+    },
+    {
+      "id": "_meta-128",
+      "trigger": "silent-failure",
+      "title": "CI-parity partitions run concurrently with heavy jobs on Windows produce spurious 0xC0000142 subprocess failures that look like candidate regressions",
+      "observation": "openai/whisper-tiny tester r1 at candidate 6e8542d1 ran the modelkit-ci 'remaining' partition (tests/unit/core ... tests/cli, skills/*/tests) while other heavy jobs ran at the same time. It reported 110 failures: 86 tests/cli/test_import_time.py, 15 tests/cli/test_session_import_isolation.py, 2 serve, and 7 skills. The failing subprocesses returned 3221225794 = 0xC0000142 STATUS_DLL_INIT_FAILED with empty stderr. In tester r2b/r2d, the same partition ran sequentially with the exact lock environment (uv.lock sha256 e853119f, Python 3.11.18). It gave 1429 passed / 2 failed, and both failures were the Node.js-dependent serve pair that the exact parent reproduces. The 108 extra failures disappeared. tester.md required CI-parity partitions and exact-environment proof (_meta-113) but did not say to run them in isolation or how to recognize this Windows process-creation exhaustion signature.",
+      "rule_change": "Tester runs CI-parity partitions sequentially, never concurrently with builds, perf, Eval, or another partition. A subprocess exit of 0xC0000142 with empty stderr is classified as host resource exhaustion, and the partition is rerun on its own before any failure is attributed to the candidate or excluded as baseline. Reviewer requests changes when attribution or exclusion rests on a concurrent run or on 0xC0000142 exits that were not rerun.",
+      "patch_site": "agents/tester.md quality-gate blast-radius bullet; agents/reviewer.md baseline-exclusion row",
+      "skill_edit": "agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "scope": {
+        "validated_on": [
+          "openai/whisper-tiny @ candidate 6e8542d1 remaining partition run concurrently: 110 failed with 0xC0000142 (tester_r1_6e8542d1)",
+          "openai/whisper-tiny @ candidates 40e70580 and 31496d67, same partition run sequentially: 1429 passed / 2 failed, Node-only (tester_r2b_40e70580, tester_r2d_31496d67)"
+        ],
+        "falsified_on": [
+          "A failing CI-parity partition result is candidate evidence regardless of concurrent host load"
+        ],
+        "refines": [
+          "_meta-113",
+          "_meta-084"
+        ],
+        "not_yet_tested_on": [
+          "Linux or macOS hosts",
+          "GitHub-hosted runners"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "Concurrent load also invalidates perf latency and RAM numbers; keep perf runs isolated too."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Same environment and tests, the only change being sequential execution, removed all 0xC0000142 failures. The exact concurrency limit that exhausts process creation was not isolated.",
+      "resolution": "DONE - tester.md and reviewer.md now require isolated partition runs and an isolated rerun on 0xC0000142, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "last_updated": "2026-12-08"
+    },
+    {
+      "id": "_meta-129",
+      "trigger": "silent-failure",
+      "title": "A parent-baseline checkout made with git archive under a gitignored path silently degenerates gitignore-aware gates",
+      "observation": "In openai/whisper-tiny tester r2 (root tester_r2_40e70580, later abandoned), the exact-parent mypy comparison needed by _meta-122 used a `git archive` export of de9acaeb placed under the candidate worktree's gitignored temp/ directory. The export has no .git of its own. mypy honours exclude_gitignore, so it applied the enclosing repository's .gitignore, which ignores temp/, and checked only 1 source file, against 473 for the candidate. The 'parent reproduces the error' comparison was therefore meaningless, although the command exited normally. Tester r2b reran with a real git clone of de9acaeb (parent/) and the same interpreter: 470 files checked, with a byte-identical exporter.py:218 [override] error block. tester.md and reviewer.md required a 'clean checkout of the exact parent' but did not define it or require a coverage-count sanity check.",
+      "rule_change": "The parent for a baseline exclusion must be a real git clone or worktree with its own .git, not an archive export under another checkout's gitignored path. Tester records the parent's checked-file or collected-test count and requires it to match the candidate's within the candidate's own added or removed files. Reviewer requests changes on a non-git parent or a degenerate count.",
+      "patch_site": "agents/tester.md exact-parent reproduction bullet; agents/reviewer.md baseline-exclusion row",
+      "skill_edit": "agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "scope": {
+        "validated_on": [
+          "openai/whisper-tiny parent de9acaeb via git archive under temp/: mypy -p winml.modelkit checked 1 file (tester_r2_40e70580, abandoned)",
+          "openai/whisper-tiny parent de9acaeb via git clone: mypy checked 470 files vs candidate 473, identical error block (tester_r2b_40e70580)"
+        ],
+        "falsified_on": [
+          "Any file tree at the parent SHA is an equivalent 'clean checkout' for every quality gate"
+        ],
+        "refines": [
+          "_meta-122"
+        ],
+        "not_yet_tested_on": [
+          "pytest collection under a gitignored archive export",
+          "ruff with respect-gitignore under the same layout"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "A normal exit code plus 'Found N errors' does not prove the tool examined the tree; always compare the checked/collected counts."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Swapping the archive export for a git clone, with the same interpreter and command, restored the expected file count; the only structural difference is the presence of the parent's own .git, which bounds gitignore discovery.",
+      "resolution": "DONE - tester.md and reviewer.md now define the parent checkout and require a count check, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "last_updated": "2026-12-08"
+    },
+    {
+      "id": "_meta-130",
+      "trigger": "doc-code-drift",
+      "title": "tester.md told testers to use a temp/ one-off L2 script while public closure requires a committed L2 harness, which forced late producer re-entries",
+      "observation": "Branch-state classification (_meta-030): the contract text is IN-BRANCH on develop de9acaeb. tester.md L2 said 'Write a one-off comparison script in temp/ and cite it', and the reviewer.md Goal-L2 row said 'currently a temp/ one-off'. Meanwhile tester.md public_reproducible_commands/public_sequence_closure (_meta-116), reviewer.md public-closure row, and explainer.md Reproduce commands all require an L2 command whose harness is committed at the public ref. For openai/whisper-tiny, tester r2b (verdict_table sha256 c9b2ea1d) ran L2 with a tester-root script, and the L2 sequence closure stayed OPEN. Producer re-entry r3b had to add tests/e2e/test_seq2seq_asr_parity_e2e.py (commit e85c1069), an architecture-agnostic, env-configured pytest e2e harness. Tester r2c audit then found two robustness defects. First, decoder base-input dtype lookups ran before the graph-presence filter, so a graph without cache_position raised KeyError. Second, a partially configured run skipped instead of failing. Re-entry r3c fixed both (commit 31496d67, plus tests/unit/eval/test_seq2seq_asr_parity_harness.py), and tester r2d passed with results identical to r2c. The harness is AHEAD of develop: it exists only on chatgzy/add-openai-whisper-tiny-support until that model PR merges.",
+      "rule_change": "Tester treats a temp/ script only as a prototype. The L2 acceptance run must execute a committed harness, either an existing parity test on the base branch or the model PR, or one the producer adds in the first candidate when the Goal reaches L2. Committed harnesses derive feeds from the ONNX graph and build only the roles the graph declares. They skip only when fully unconfigured and fail when partially configured. Reviewer's Goal-L2 row no longer endorses temp/ one-offs.",
+      "patch_site": "agents/tester.md L2 section; agents/producer.md Step 5; agents/reviewer.md Goal-L2 row",
+      "skill_edit": "agents/tester.md; agents/producer.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "scope": {
+        "validated_on": [
+          "openai/whisper-tiny @ 40e70580: L2 PASS with tester-root script but public L2 closure OPEN (tester_r2b_40e70580)",
+          "openai/whisper-tiny @ e85c1069: committed e2e harness, r2c audit found KeyError on undeclared cache_position and skip-on-partial-config",
+          "openai/whisper-tiny @ 31496d67: repaired harness, L2 2 passed, results identical to r2c, closure CLOSED (tester_r2d_31496d67)"
+        ],
+        "falsified_on": [
+          "A temp/ one-off L2 script can close the public L2 reproduce command"
+        ],
+        "refines": [
+          "_meta-116"
+        ],
+        "not_yet_tested_on": [
+          "reusing tests/e2e/test_seq2seq_asr_parity_e2e.py for another seq2seq ASR family after it merges",
+          "non-ASR composite families"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "Branch state: tests/e2e/test_seq2seq_asr_parity_e2e.py is only on the whisper-tiny model-support branch until merged; check origin/develop before citing it as reusable.",
+        "CLAUDE.md forbids standalone test scripts; a committed harness must be pytest."
+      ],
+      "feature_gaps_filed": [
+        "A first-class `winml eval --reference pytorch` parity mode would remove the need for per-family committed harnesses."
+      ],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "Closure moved from OPEN to CLOSED only when the harness became committed; the two robustness defects were each pinned by new unit tests that pass at 31496d67.",
+      "resolution": "DONE - tester.md, producer.md and reviewer.md now require a committed L2 harness, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "last_updated": "2026-12-08"
     }
   ]
 }
