@@ -19,6 +19,7 @@ from .evaluate import EvalResult, evaluate, get_evaluator_class
 
 
 if TYPE_CHECKING:
+    from .automatic_speech_recognition_evaluator import WinMLAutomaticSpeechRecognitionEvaluator
     from .depth_estimation_evaluator import WinMLDepthEstimationEvaluator
     from .feature_extraction_evaluator import WinMLFeatureExtractionEvaluator
     from .fill_mask_evaluator import WinMLFillMaskEvaluator
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from .metrics.pseudo_perplexity import PseudoPerplexityMetric
     from .metrics.spearman_correlation import SpearmanCorrelationMetric
     from .metrics.top_k_accuracy import TopKAccuracyMetric
+    from .metrics.word_error_rate import WordErrorRateMetric
     from .object_detection_evaluator import WinMLObjectDetectionEvaluator
     from .question_answering_evaluator import WinMLQuestionAnsweringEvaluator
     from .tensor_similarity_evaluator import TensorSimilarityEvaluator
@@ -47,6 +49,9 @@ if TYPE_CHECKING:
 
 _LAZY_ATTRS: dict[str, str] = {
     # Evaluators
+    "WinMLAutomaticSpeechRecognitionEvaluator": (
+        ".automatic_speech_recognition_evaluator:WinMLAutomaticSpeechRecognitionEvaluator"
+    ),
     "WinMLDepthEstimationEvaluator": ".depth_estimation_evaluator:WinMLDepthEstimationEvaluator",
     "WinMLFeatureExtractionEvaluator": (
         ".feature_extraction_evaluator:WinMLFeatureExtractionEvaluator"
@@ -91,6 +96,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "PseudoPerplexityMetric": ".metrics.pseudo_perplexity:PseudoPerplexityMetric",
     "SpearmanCorrelationMetric": ".metrics.spearman_correlation:SpearmanCorrelationMetric",
     "TopKAccuracyMetric": ".metrics.top_k_accuracy:TopKAccuracyMetric",
+    "WordErrorRateMetric": ".metrics.word_error_rate:WordErrorRateMetric",
 }
 
 
@@ -126,6 +132,7 @@ __all__ = [
     "SpearmanCorrelationMetric",
     "TensorSimilarityEvaluator",
     "TopKAccuracyMetric",
+    "WinMLAutomaticSpeechRecognitionEvaluator",
     "WinMLDepthEstimationEvaluator",
     "WinMLEvaluationConfig",
     "WinMLEvaluator",
@@ -142,6 +149,7 @@ __all__ = [
     "WinMLTokenClassificationEvaluator",
     "WinMLZeroShotClassificationEvaluator",
     "WinMLZeroShotImageClassificationEvaluator",
+    "WordErrorRateMetric",
     "evaluate",
     "get_evaluator_class",
 ]

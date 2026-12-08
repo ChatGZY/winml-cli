@@ -106,6 +106,8 @@ _EVALUATOR_REGISTRY: dict[str, str] = {
         "winml.modelkit.eval.mask_generation_evaluator:WinMLMaskGenerationEvaluator",
     "text-generation":
         "winml.modelkit.eval.text_generation_evaluator:WinMLTextGenerationEvaluator",
+    "automatic-speech-recognition":
+        "winml.modelkit.eval.automatic_speech_recognition_evaluator:WinMLAutomaticSpeechRecognitionEvaluator",
 }
 # fmt: on
 
@@ -290,6 +292,20 @@ _DEFAULT_DATASETS: dict[str, dict] = {
         "name": "wikitext-2-raw-v1",
         "split": "test",
         "columns_mapping": {"input_column": "text"},
+    },
+    "automatic-speech-recognition": {
+        # Parquet-backed LibriSpeech (no loading script), pinned for
+        # reproducibility; streamed so only the sampled rows are fetched.
+        # Audio stays undecoded bytes and is decoded by the evaluator.
+        "path": "openslr/librispeech_asr",
+        "name": "clean",
+        "split": "validation",
+        "revision": "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1",
+        "streaming": True,
+        # Deterministic first-N rows: a streaming shuffle would fetch a whole
+        # shuffle buffer of audio just to draw a few samples.
+        "shuffle": False,
+        "columns_mapping": {"input_column": "audio", "label_column": "text"},
     },
 }
 
