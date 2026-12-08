@@ -53,8 +53,9 @@ Bounds object schema (per label)::
 ``diversity_between_row_cosine_max`` may instead be supplied with the
 ``WINML_ASR_PARITY_DIVERSITY_COSINE_MAX`` environment variable.
 
-The test is skipped (with the missing variable names) when it is selected but
-not configured. Markers:
+When selected but not configured at all, the test is skipped and names the
+variables to set; a partially configured run (some required variables set,
+others missing) fails and lists the missing ones. Markers:
     e2e: Auto-skipped unless ``pytest -m e2e`` is passed.
 """
 
@@ -102,9 +103,16 @@ def _labels() -> list[str]:
 
 
 def _require_configuration() -> None:
+    """Skip when wholly unconfigured; fail when only partially configured."""
     missing = [_PREFIX + name for name in _REQUIRED if _env(name) is None]
-    if missing:
+    if not missing:
+        return
+    if len(missing) == len(_REQUIRED):
         pytest.skip(f"Seq2seq ASR parity not configured; set: {', '.join(missing)}")
+    pytest.fail(
+        f"Seq2seq ASR parity is partially configured; missing: {', '.join(missing)}",
+        pytrace=False,
+    )
 
 
 def _json_pointer(document: Any, pointer: str | None) -> Any:
@@ -280,6 +288,31 @@ class _OnnxCachedDecoder:
     def _dtype(self, name: str) -> Any:
         return _ORT_TO_NUMPY[self.inputs[name].type]
 
+    def base_feeds(
+        self, token: int, position: int, encoder_states: np.ndarray
+    ) -> dict[str, np.ndarray]:
+        """Build the shared decoder base inputs that this graph actually declares.
+
+        Roles follow ``EncoderDecoderInputGenerator.SUPPORTED_INPUT_NAMES``; a
+        role is built (and its dtype looked up) only when the ONNX graph has
+        that input, so graphs omitting e.g. ``cache_position`` still run.
+        """
+        builders: dict[str, Any] = {
+            "decoder_input_ids": lambda dt: np.array([[token]], dtype=dt),
+            "encoder_hidden_states": lambda dt: encoder_states.astype(dt),
+            "attention_mask": lambda dt: np.ones(encoder_states.shape[:2], dtype=dt),
+            "decoder_attention_mask": lambda dt: (
+                np.arange(self.max_len)[None, :] <= position
+            ).astype(dt),
+            "cache_position": lambda dt: np.array([position], dtype=dt),
+            "position_id": lambda dt: np.array([position], dtype=dt),
+        }
+        return {
+            name: build(self._dtype(name))
+            for name, build in builders.items()
+            if name in self.inputs
+        }
+
     def run(
         self,
         encoder_states: np.ndarray,
@@ -296,20 +329,7 @@ class _OnnxCachedDecoder:
         while position < len(tokens):
             if teacher is not None and position >= len(tokens) - 1:
                 break
-            mask = np.zeros((1, self.max_len), dtype=self._dtype("decoder_attention_mask"))
-            mask[0, : position + 1] = 1
-            feeds = {
-                "decoder_input_ids": np.array(
-                    [[tokens[position]]], dtype=self._dtype("decoder_input_ids")
-                ),
-                "encoder_hidden_states": encoder_states.astype(
-                    self._dtype("encoder_hidden_states")
-                ),
-                "decoder_attention_mask": mask,
-                "cache_position": np.array([position], dtype=self._dtype("cache_position")),
-                **cache,
-            }
-            feeds = {k: v for k, v in feeds.items() if k in self.inputs}
+            feeds = {**self.base_feeds(tokens[position], position, encoder_states), **cache}
             outputs = dict(zip(self.output_names, self.session.run(None, feeds), strict=True))
             for past, present in self.present_for.items():
                 cache[past][:, :, position : position + 1, :] = outputs[present]
