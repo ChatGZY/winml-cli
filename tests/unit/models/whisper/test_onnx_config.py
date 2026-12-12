@@ -20,8 +20,7 @@ import torch
 from optimum.exporters.tasks import TasksManager
 from transformers import Wav2Vec2Config, WhisperConfig, WhisperForConditionalGeneration
 
-from winml.modelkit.loader import resolve_composite
-from winml.modelkit.loader.resolution import resolve_task
+from winml.modelkit.loader import resolve_composite, resolve_task
 
 # Import triggers registration
 from winml.modelkit.models.hf.whisper import (
@@ -34,9 +33,12 @@ from winml.modelkit.models.hf.whisper import (
     WinMLWhisperModel,
     whisper_encoder_frames,
 )
-from winml.modelkit.models.winml.composite_model import COMPOSITE_MODEL_REGISTRY
-from winml.modelkit.models.winml.encoder_decoder import EncoderDecoderInputGenerator
-from winml.modelkit.models.winml.kv_cache import PastKeyValueInputGenerator, WinMLStaticCache
+from winml.modelkit.models.winml import (
+    COMPOSITE_MODEL_REGISTRY,
+    EncoderDecoderInputGenerator,
+    PastKeyValueInputGenerator,
+    WinMLStaticCache,
+)
 
 
 if TYPE_CHECKING:

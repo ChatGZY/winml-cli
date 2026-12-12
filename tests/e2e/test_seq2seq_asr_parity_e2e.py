@@ -151,10 +151,7 @@ def _context() -> dict[str, Any]:
     from datasets import Audio, Value, load_dataset
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
-    from winml.modelkit.eval.automatic_speech_recognition_evaluator import (
-        decode_audio,
-        to_mono_resampled,
-    )
+    from winml.modelkit.eval import decode_audio, to_mono_resampled
 
     model_id = _env("MODEL_ID")
     revision = _env("MODEL_REVISION")
@@ -270,7 +267,7 @@ class _OnnxCachedDecoder:
     def __init__(self, path: Path) -> None:
         import onnxruntime as ort
 
-        from winml.modelkit.models.winml.encoder_decoder import EncoderDecoderInputGenerator
+        from winml.modelkit.models.winml import EncoderDecoderInputGenerator
 
         self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
         self.inputs = {i.name: i for i in self.session.get_inputs()}

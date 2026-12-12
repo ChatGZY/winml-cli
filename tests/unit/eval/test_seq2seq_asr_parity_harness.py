@@ -25,7 +25,7 @@ from tests.e2e.test_seq2seq_asr_parity_e2e import (
     _OnnxCachedDecoder,
     _require_configuration,
 )
-from winml.modelkit.models.winml.encoder_decoder import EncoderDecoderInputGenerator
+from winml.modelkit.models.winml import EncoderDecoderInputGenerator
 
 
 if TYPE_CHECKING:

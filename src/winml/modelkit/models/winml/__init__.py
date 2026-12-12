@@ -186,7 +186,7 @@ from .composite_model import (
 )
 from .decoder_only import WinMLDecoderOnlyModel
 from .depth_estimation import WinMLModelForDepthEstimation
-from .encoder_decoder import WinMLEncoderDecoderModel
+from .encoder_decoder import EncoderDecoderInputGenerator, WinMLEncoderDecoderModel
 from .feature_extraction import WinMLModelForFeatureExtraction
 from .genai_bundle import (
     GENAI_BUNDLE_REGISTRY,
@@ -206,6 +206,7 @@ from .image_segmentation import (
     WinMLModelForSemanticSegmentation,
 )
 from .kv_cache import (
+    PastKeyValueInputGenerator,
     WinMLCache,
     WinMLSlidingWindowCache,
     WinMLStaticCache,
@@ -220,12 +221,14 @@ __all__ = [
     "GENAI_BUNDLE_REGISTRY",
     "TASK_TO_WINML_CLASS",
     "WINML_MODEL_CLASS_MAPPING",
+    "EncoderDecoderInputGenerator",
     "GenaiBundleRecipe",
     "GenaiCompanionSpec",
     "GenaiTarget",
     "GenaiTransformerSpec",
     "HFCausalLM",
     "ImageSegmentationOutput",
+    "PastKeyValueInputGenerator",
     "WinMLCache",
     "WinMLCompositeModel",
     "WinMLDecoderOnlyModel",
