@@ -462,6 +462,12 @@ _AUTOMATIC_SPEECH_RECOGNITION_SCHEMA = TaskSchema(
             default="text",
             remap_hint="<your_text_column>",
         ),
+        SchemaItem(
+            "id_column",
+            "per-row dataset id (JSON scalar) reported with each selected row",
+            default="id",
+            remap_hint="<your_id_column>",
+        ),
     ),
     params=(
         SchemaItem(

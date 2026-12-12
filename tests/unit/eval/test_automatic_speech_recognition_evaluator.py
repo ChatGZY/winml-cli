@@ -23,15 +23,20 @@ from winml.modelkit.eval import (
     WinMLEvaluationConfig,
     WinMLEvaluator,
     WordErrorRateMetric,
-    get_evaluator_class,
-)
-from winml.modelkit.eval.automatic_speech_recognition_evaluator import (
     decode_audio,
+    get_evaluator_class,
+    media_key,
+    normalize_transcript,
     select_decoding_mode,
     to_mono_resampled,
+    word_edit_counts,
 )
+from winml.modelkit.eval.automatic_speech_recognition_evaluator import SOURCE_INDEX_COLUMN
 from winml.modelkit.eval.evaluate import _DEFAULT_DATASETS, _EVALUATOR_REGISTRY
-from winml.modelkit.eval.metrics.word_error_rate import normalize_transcript, word_edit_counts
+
+# eval_utils is a deliberately light leaf module that winml.modelkit.utils does not
+# re-export (importing the package would pull heavier dependencies); existing eval
+# tests import it the same way.
 from winml.modelkit.utils.eval_utils import TASK_SCHEMAS, DatasetValidationError
 
 
@@ -45,10 +50,24 @@ def _tone(seconds: float, rate: int = RATE, channels: int = 1) -> np.ndarray:
     return np.stack([mono] * channels, axis=1) if channels > 1 else mono
 
 
-def _encode(waveform: np.ndarray, rate: int = RATE, fmt: str = "FLAC") -> dict[str, Any]:
+def _encode(
+    waveform: np.ndarray, rate: int = RATE, fmt: str = "FLAC", name: str | None = None
+) -> dict[str, Any]:
     buffer = io.BytesIO()
     soundfile.write(buffer, waveform, rate, format=fmt)
-    return {"bytes": buffer.getvalue(), "path": f"sample.{fmt.lower()}"}
+    return {"bytes": buffer.getvalue(), "path": name or f"sample.{fmt.lower()}"}
+
+
+def _row(index: Any, text: Any, *, audio: Any = None, row_id: Any = "default") -> dict[str, Any]:
+    """A selected row as the evaluator sees it after sampling."""
+    if audio is None:
+        audio = _encode(_tone(0.2), name=f"clip-{index}.flac")
+    return {
+        SOURCE_INDEX_COLUMN: index,
+        "id": f"utt-{index}" if row_id == "default" else row_id,
+        "audio": audio,
+        "text": text,
+    }
 
 
 # =============================================================================
@@ -177,6 +196,7 @@ class TestRegistration:
         assert default["columns_mapping"] == {
             "input_column": defaults["input_column"],
             "label_column": defaults["label_column"],
+            "id_column": defaults["id_column"],
         }
         assert schema.roles == ("encoder", "decoder")
 
@@ -227,8 +247,10 @@ class TestPrepareSourceDatasetHook:
         evaluator = _bare_evaluator(model=MagicMock(), processor=MagicMock(), data=[])
         dataset = MagicMock()
         dataset.features = {"audio": {"bytes": Value("binary")}}
-        assert evaluator.prepare_source_dataset(dataset) is dataset
+        dataset.column_names = ["audio"]
+        evaluator.prepare_source_dataset(dataset)
         dataset.cast_column.assert_not_called()
+        assert dataset.map.call_args.kwargs == {"with_indices": True}
 
 
 # =============================================================================
@@ -262,12 +284,17 @@ def _fake_processor(texts: list[str]) -> SimpleNamespace:
 
 
 def _bare_evaluator(
-    *, model: Any, processor: Any, data: list[dict[str, Any]], columns: dict | None = None
+    *,
+    model: Any,
+    processor: Any,
+    data: list[dict[str, Any]],
+    columns: dict | None = None,
+    samples: int = 100,
 ) -> WinMLAutomaticSpeechRecognitionEvaluator:
     config = WinMLEvaluationConfig(
         task=TASK,
         model_id="org/model",
-        dataset=DatasetConfig(path="org/data", columns_mapping=columns or {}),
+        dataset=DatasetConfig(path="org/data", columns_mapping=columns or {}, samples=samples),
     )
     with (
         patch.object(WinMLAutomaticSpeechRecognitionEvaluator, "prepare_data", return_value=data),
@@ -296,26 +323,37 @@ class TestComputeSeq2Seq:
         model = _Seq2SeqModel()
         processor = _fake_processor(["Hello world.", ""])
         data = [
-            {"audio": _encode(_tone(0.2)), "text": "HELLO WORLD"},
-            {"audio": _encode(_tone(0.2, rate=8000), rate=8000), "text": "two words"},
-            {"audio": _encode(_tone(1.5)), "text": "too long"},
-            {"audio": None, "text": "missing audio"},
-            {"audio": {"bytes": b"not audio", "path": None}, "text": "broken"},
+            _row(0, "HELLO WORLD"),
+            _row(1, "two words", audio=_encode(_tone(0.2, rate=8000), 8000, name="b.flac")),
+            _row(2, "too long", audio=_encode(_tone(1.5), name="c.flac")),
+            _row(3, None),
+            _row(4, "broken", audio={"bytes": b"not audio", "path": "e.flac"}),
         ]
         evaluator = _bare_evaluator(
             model=model,
             processor=processor,
             data=data,
             columns={"max_audio_seconds": "1", "max_new_tokens": "5"},
+            samples=6,
         )
 
         result = evaluator.compute()
 
         assert result["mode"] == "seq2seq"
-        assert result["requested"] == 5
+        assert result["requested"] == 6
+        assert result["selected"] == 5
         assert result["processed"] == 2
-        assert result["skipped"] == 3
-        assert result["skipped_reasons"] == {"missing": 1, "undecodable": 1, "too_long": 1}
+        assert result["rejected"] == 2
+        assert result["rejected_reasons"] == {"missing_reference": 1, "undecodable": 1}
+        assert result["skipped"] == 1
+        assert result["skipped_reasons"] == {"too_long": 1}
+        assert [r["status"] for r in result["selected_rows"]] == [
+            "processed",
+            "processed",
+            "skipped:too_long",
+            "rejected:missing_reference",
+            "rejected:undecodable",
+        ]
         # Second utterance decodes to "" -> 2 deletions over 4 reference words.
         assert result["wer"] == pytest.approx(2 / 4)
         assert result["deletions"] == 2
@@ -335,7 +373,7 @@ class TestComputeSeq2Seq:
         evaluator = _bare_evaluator(
             model=_Seq2SeqModel(),
             processor=_fake_processor([]),
-            data=[{"audio": None, "text": "x"}],
+            data=[_row(0, None)],
         )
         with pytest.raises(DatasetValidationError, match="no usable audio samples"):
             evaluator.compute()
@@ -369,7 +407,7 @@ class TestComputeCTC:
         evaluator = _bare_evaluator(
             model=model,
             processor=processor,
-            data=[{"audio": _encode(_tone(0.2)), "text": "hello there world"}],
+            data=[_row(0, "hello there world")],
         )
 
         result = evaluator.compute()
@@ -379,3 +417,174 @@ class TestComputeCTC:
         assert model.inputs == [{"input_values"}]
         ids = processor.batch_decode.call_args.args[0]
         assert ids.tolist() == [[1, 0]]
+
+
+# =============================================================================
+# Selected-row identity (_meta-117)
+# =============================================================================
+
+
+class TestMediaKey:
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("2277-149896-0000.flac", "2277-149896-0000.flac"),
+            ("/home/user/cache/Sub/A.FLAC", "a.flac"),
+            ("C:\\Users\\me\\cache\\B.flac", "b.flac"),
+        ],
+    )
+    def test_basename_only_and_normalized(self, path: str, expected: str) -> None:
+        assert media_key({"path": path}) == expected
+
+    @pytest.mark.parametrize("audio", [None, {}, {"path": None}, {"path": "  "}, {"path": "dir/"}])
+    def test_missing_media_key_raises(self, audio: Any) -> None:
+        with pytest.raises(ValueError, match=r"media key|basename"):
+            media_key(audio)
+
+
+class TestSelectedRowIdentity:
+    def test_identity_emitted_for_every_selected_row(self) -> None:
+        data = [
+            _row(7, "a b", audio=_encode(_tone(0.2), name="/abs/dir/One.flac"), row_id=11),
+            _row(3, "c d", audio=_encode(_tone(0.2), name="C:\\tmp\\two.flac"), row_id="x"),
+        ]
+        evaluator = _bare_evaluator(
+            model=_Seq2SeqModel(), processor=_fake_processor(["a b", "c d"]), data=data, samples=2
+        )
+        rows = evaluator.compute()["selected_rows"]
+        assert rows == [
+            {"source_index": 7, "id": 11, "media_key": "one.flac", "status": "processed"},
+            {"source_index": 3, "id": "x", "media_key": "two.flac", "status": "processed"},
+        ]
+        assert all("/" not in r["media_key"] and "\\" not in r["media_key"] for r in rows)
+
+    def test_duplicate_semantic_ids_preserved(self) -> None:
+        data = [_row(0, "a", row_id="shared"), _row(1, "b", row_id="shared")]
+        model = _Seq2SeqModel()
+        evaluator = _bare_evaluator(model=model, processor=_fake_processor(["a", "b"]), data=data)
+        result = evaluator.compute()
+        assert [r["id"] for r in result["selected_rows"]] == ["shared", "shared"]
+        assert result["processed"] == 2
+
+    @pytest.mark.parametrize(
+        ("rows", "message"),
+        [
+            ([_row(None, "a")], "invalid source index"),
+            ([_row(-1, "a")], "invalid source index"),
+            ([_row(True, "a")], "invalid source index"),
+            ([_row(0, "a"), _row(0, "b")], "duplicate source index"),
+            ([_row(0, "a", row_id=None)], "invalid dataset id"),
+            ([_row(0, "a", row_id="")], "invalid dataset id"),
+            ([_row(0, "a", row_id=False)], "invalid dataset id"),
+            ([_row(0, "a", row_id=float("nan"))], "invalid dataset id"),
+            ([_row(0, "a", row_id=["x"])], "invalid dataset id"),
+            ([_row(0, "a", audio={"bytes": b"x", "path": None})], "media key"),
+            ([_row(0, "a", audio=None) | {"audio": None}], "media key"),
+            (
+                [
+                    _row(0, "a", audio=_encode(_tone(0.1), name="d1/Clip.flac")),
+                    _row(1, "b", audio=_encode(_tone(0.1), name="d2\\clip.FLAC")),
+                ],
+                "duplicate media key",
+            ),
+        ],
+    )
+    def test_invalid_identity_fails_with_zero_inference(
+        self, rows: list[dict[str, Any]], message: str
+    ) -> None:
+        model = _Seq2SeqModel()
+        processor = _fake_processor(["unused"] * len(rows))
+        evaluator = _bare_evaluator(model=model, processor=processor, data=rows)
+        with pytest.raises(DatasetValidationError, match=message):
+            evaluator.compute()
+        assert model.calls == []
+        assert processor.feature_extractor.calls == []
+
+    def test_ctc_invalid_identity_fails_with_zero_inference(self) -> None:
+        model = MagicMock()
+        model.config = SimpleNamespace(is_encoder_decoder=False)
+        evaluator = _bare_evaluator(
+            model=model, processor=_fake_processor([]), data=[_row(0, "a"), _row(0, "b")]
+        )
+        with pytest.raises(DatasetValidationError, match="duplicate source index"):
+            evaluator.compute()
+        model.assert_not_called()
+
+
+def _source_dataset(n: int, *, id_column: str = "id"):
+    from datasets import Dataset
+
+    return Dataset.from_dict(
+        {
+            "audio": [_encode(_tone(0.05), name=f"/src/clip-{i}.flac") for i in range(n)],
+            "text": [f"t{i}" for i in range(n)],
+            id_column: [f"utt-{n - i}" for i in range(n)],
+        }
+    )
+
+
+def _prepared(
+    source: Any, *, streaming: bool, shuffle: bool, samples: int, columns: dict | None = None
+) -> list[dict[str, Any]]:
+    """Run the real evaluator data path (load -> hook -> shuffle/sample -> validate)."""
+    config = WinMLEvaluationConfig(
+        task=TASK,
+        model_id="org/model",
+        dataset=DatasetConfig(
+            path="org/data",
+            streaming=streaming,
+            shuffle=shuffle,
+            samples=samples,
+            columns_mapping=columns or {},
+        ),
+    )
+    loaded = source.to_iterable_dataset() if streaming else source
+    with (
+        patch("datasets.load_dataset", return_value=loaded),
+        patch.object(
+            WinMLAutomaticSpeechRecognitionEvaluator,
+            "prepare_pipeline",
+            return_value=_fake_processor([]),
+        ),
+    ):
+        evaluator = WinMLAutomaticSpeechRecognitionEvaluator(config, _Seq2SeqModel())
+    return list(evaluator.data)
+
+
+class TestSourceIndexDataPath:
+    def test_streaming_and_non_streaming_select_same_first_n(self) -> None:
+        source = _source_dataset(6)
+        eager = _prepared(source, streaming=False, shuffle=False, samples=3)
+        streamed = _prepared(source, streaming=True, shuffle=False, samples=3)
+        assert [r[SOURCE_INDEX_COLUMN] for r in eager] == [0, 1, 2]
+        assert [r[SOURCE_INDEX_COLUMN] for r in streamed] == [0, 1, 2]
+        assert [r["id"] for r in eager] == [r["id"] for r in streamed]
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    def test_source_index_attached_before_shuffle(self, streaming: bool) -> None:
+        source = _source_dataset(8)
+        original = {row["id"]: position for position, row in enumerate(source)}
+        rows = _prepared(source, streaming=streaming, shuffle=True, samples=4)
+        assert len(rows) == 4
+        assert all(r[SOURCE_INDEX_COLUMN] == original[r["id"]] for r in rows)
+
+    def test_missing_id_column_fails_before_inference(self) -> None:
+        with pytest.raises(DatasetValidationError, match="id_column"):
+            _prepared(
+                _source_dataset(2, id_column="utt"), streaming=False, shuffle=False, samples=2
+            )
+
+    def test_id_column_is_configurable(self) -> None:
+        rows = _prepared(
+            _source_dataset(2, id_column="utt"),
+            streaming=False,
+            shuffle=False,
+            samples=2,
+            columns={"id_column": "utt"},
+        )
+        assert [r["utt"] for r in rows] == ["utt-2", "utt-1"]
+
+    def test_existing_internal_column_is_rejected(self) -> None:
+        source = _source_dataset(2).add_column(SOURCE_INDEX_COLUMN, [5, 6])
+        with pytest.raises(DatasetValidationError, match=SOURCE_INDEX_COLUMN):
+            _prepared(source, streaming=False, shuffle=False, samples=2)

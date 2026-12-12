@@ -305,7 +305,11 @@ _DEFAULT_DATASETS: dict[str, dict] = {
         # Deterministic first-N rows: a streaming shuffle would fetch a whole
         # shuffle buffer of audio just to draw a few samples.
         "shuffle": False,
-        "columns_mapping": {"input_column": "audio", "label_column": "text"},
+        "columns_mapping": {
+            "input_column": "audio",
+            "label_column": "text",
+            "id_column": "id",
+        },
     },
 }
 

@@ -28,15 +28,27 @@ Pipeline per sample:
    :class:`~winml.modelkit.eval.metrics.word_error_rate.WordErrorRateMetric`.
    An empty hypothesis scores as all deletions.
 
-Reported metrics: ``wer`` plus edit counts, ``normalizer``, ``mode``, and
-``requested`` / ``processed`` / ``skipped`` sample accounting.
+Selected-row identity: before any row is shuffled or sampled, each source row
+gets its original source index. After sampling and before any inference call,
+every selected row must carry a nonnegative source index, a JSON-stable scalar
+dataset id (from the ``id_column`` mapping), and a redacted media key (the
+basename of the audio ``path``; never a local directory). Missing or malformed
+identity, duplicate source indices, or duplicate normalized media keys fail the
+run with zero inference calls. Duplicate dataset ids are allowed when the
+source index and media key differ.
+
+Reported metrics: ``wer`` plus edit counts, ``normalizer``, ``mode``,
+``requested`` / ``selected`` / ``processed`` / ``rejected`` / ``skipped``
+accounting, and ``selected_rows`` (per-row identity and status).
 """
 
 from __future__ import annotations
 
 import io
 import logging
+import math
 from math import gcd
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 
 from ..utils.eval_utils import DatasetValidationError, get_default
@@ -53,6 +65,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TASK = "automatic-speech-recognition"
+
+# Internal column attached by this evaluator (not a dataset column name).
+SOURCE_INDEX_COLUMN = "__winml_source_index__"
 
 AUDIO_EXTRA_HINT = (
     "Decoding raw audio requires the optional 'soundfile' package. "
@@ -115,6 +130,34 @@ def to_mono_resampled(waveform: np.ndarray, rate: int, target_rate: int) -> np.n
     return np.asarray(resampled, dtype=np.float32)
 
 
+def media_key(audio: Any) -> str:
+    """Return the redacted, normalized media key for one audio value.
+
+    Only the basename of the audio ``path`` is kept (forward and back slashes are
+    treated as separators), so no local directory is ever exposed. Raises
+    ``ValueError`` when no non-empty basename is available.
+    """
+    path = audio.get("path") if isinstance(audio, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("audio value has no path to derive a media key from")
+    stripped = path.strip()
+    name = PureWindowsPath(stripped).name
+    if not name or stripped.endswith(("/", "\\")):
+        raise ValueError(f"audio path {path!r} has no basename")
+    return name.casefold()
+
+
+def _valid_dataset_id(value: Any) -> bool:
+    """JSON-stable scalar: non-empty str, int (not bool), or finite float."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
 def select_decoding_mode(model: Any) -> str:
     """Return ``"seq2seq"`` for generating encoder-decoders, else ``"ctc"``."""
     config = getattr(model, "config", None)
@@ -131,6 +174,7 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
         mapping = dict(config.dataset.columns_mapping or {})
         self._audio_col = cast("str", _param(mapping, "input_column"))
         self._label_col = cast("str", _param(mapping, "label_column"))
+        self._id_col = cast("str", _param(mapping, "id_column"))
         self._language = _param(mapping, "language")
         self._generation_task = _param(mapping, "generation_task")
         self._max_new_tokens = int(cast("str", _param(mapping, "max_new_tokens")))
@@ -159,7 +203,65 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
                 self._audio_col,
                 {"bytes": Value("binary"), "path": Value("string")},
             )
-        return dataset
+        return self._attach_source_index(dataset)
+
+    @staticmethod
+    def _attach_source_index(dataset: Any) -> Any:
+        """Record each row's original position before any shuffle or sampling."""
+        from datasets import Dataset
+
+        columns = getattr(dataset, "column_names", None) or []
+        if SOURCE_INDEX_COLUMN in columns:
+            raise DatasetValidationError(
+                f"dataset already has a column named {SOURCE_INDEX_COLUMN!r}"
+            )
+        if isinstance(dataset, Dataset):
+            return dataset.add_column(SOURCE_INDEX_COLUMN, list(range(len(dataset))))
+        # Streaming: indices are assigned lazily in source order.
+        return dataset.map(
+            lambda _row, index: {SOURCE_INDEX_COLUMN: index},
+            with_indices=True,
+        )
+
+    def _selected_identities(self) -> list[dict[str, Any]]:
+        """Validate identity for every selected row; raise before any inference."""
+        identities: list[dict[str, Any]] = []
+        problems: list[str] = []
+        seen_index: dict[int, int] = {}
+        seen_media: dict[str, int] = {}
+        for position, sample in enumerate(self.data):
+            index = sample.get(SOURCE_INDEX_COLUMN)
+            row_id = sample.get(self._id_col)
+            try:
+                key = media_key(sample.get(self._audio_col))
+            except ValueError as error:
+                problems.append(f"row {position}: {error}")
+                key = None
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                problems.append(f"row {position}: invalid source index {index!r}")
+            elif index in seen_index:
+                problems.append(
+                    f"row {position}: duplicate source index {index} (also row {seen_index[index]})"
+                )
+            else:
+                seen_index[index] = position
+            if not _valid_dataset_id(row_id):
+                problems.append(
+                    f"row {position}: invalid dataset id {row_id!r} in column {self._id_col!r}"
+                )
+            if key is not None:
+                if key in seen_media:
+                    problems.append(
+                        f"row {position}: duplicate media key {key!r} (also row {seen_media[key]})"
+                    )
+                else:
+                    seen_media[key] = position
+            identities.append({"source_index": index, "id": row_id, "media_key": key})
+        if problems:
+            raise DatasetValidationError(
+                "selected-row identity check failed before inference: " + "; ".join(problems)
+            )
+        return identities
 
     def align_labels(self, dataset: Dataset, ds_config: DatasetConfig) -> Dataset:
         """No-op: free-text transcripts need no ClassLabel alignment."""
@@ -245,31 +347,39 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
 
         from .metrics.word_error_rate import WordErrorRateMetric
 
+        identities = self._selected_identities()
         mode = select_decoding_mode(self.model)
         target_rate = int(getattr(self._feature_extractor, "sampling_rate", 16000))
         prompt = self._decoder_prompt() if mode == "seq2seq" else []
         metric = WordErrorRateMetric()
-        requested = processed = 0
-        skipped: dict[str, int] = {"missing": 0, "undecodable": 0, "too_long": 0}
+        processed = 0
+        rejected: dict[str, int] = {"missing_reference": 0, "undecodable": 0}
+        skipped: dict[str, int] = {"too_long": 0}
 
-        for sample in tqdm(self.data, desc="Evaluating", unit="sample"):
-            requested += 1
-            audio = sample.get(self._audio_col)
+        for sample, identity in tqdm(
+            zip(self.data, identities, strict=True),
+            total=len(identities),
+            desc="Evaluating",
+            unit="sample",
+        ):
             reference = sample.get(self._label_col)
-            if audio is None or reference is None:
-                skipped["missing"] += 1
+            if reference is None:
+                rejected["missing_reference"] += 1
+                identity["status"] = "rejected:missing_reference"
                 continue
             try:
-                waveform, rate = decode_audio(audio)
+                waveform, rate = decode_audio(sample.get(self._audio_col))
             except ImportError:
                 raise
             except Exception as error:
-                logger.warning("Audio decode failed (skipping): %s", error)
-                skipped["undecodable"] += 1
+                logger.warning("Audio decode failed (rejecting): %s", error)
+                rejected["undecodable"] += 1
+                identity["status"] = "rejected:undecodable"
                 continue
             duration = waveform.shape[0] / rate if rate else float("inf")
             if duration > self._max_audio_seconds:
                 skipped["too_long"] += 1
+                identity["status"] = "skipped:too_long"
                 continue
 
             waveform = to_mono_resampled(waveform, rate, target_rate)
@@ -278,22 +388,29 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
             else:
                 prediction = self._transcribe_ctc(waveform, target_rate)
             metric.update(prediction.strip(), str(reference))
+            identity["status"] = "processed"
             processed += 1
 
+        selected = len(identities)
         if processed == 0:
             raise DatasetValidationError(
-                f"no usable audio samples out of {requested} requested (skipped: {skipped})"
+                f"no usable audio samples out of {selected} selected "
+                f"(rejected: {rejected}, skipped: {skipped})"
             )
 
         result = metric.compute()
         result.update(
             {
                 "mode": mode,
-                "requested": requested,
+                "requested": self.config.dataset.samples,
+                "selected": selected,
                 "processed": processed,
+                "rejected": sum(rejected.values()),
+                "rejected_reasons": rejected,
                 "skipped": sum(skipped.values()),
                 "skipped_reasons": skipped,
                 "max_new_tokens": self._max_new_tokens,
+                "selected_rows": identities,
             }
         )
         return result
