@@ -3298,7 +3298,7 @@
       "observation": "winml-cli gitignores uv.lock (.gitignore:283 '/uv.lock'; `git ls-files uv.lock` is empty), and CI resolves fresh with `uv sync --all-extras`. During the openai/whisper-tiny run, planner charters r3 and r4 made the uv.lock sha256 a reuse precondition, and tester r1 to r3b recorded it 17 times as env_identity. The tester classified the environment as 'EXACT lock environment ... --locked', and the explainer's PR #7 body said 'uv.lock ... did not change' and 'git diff ... uv.lock is empty'. Every one of these claims was vacuous, because git cannot show a change to a file it does not track. The reviewer on PR #7 at 508fa972 (https://github.com/ChatGZY/winml-cli/pull/7#issuecomment-7660608638) found a fresh resolve that differed (ruff 0.17.7 vs 0.17.6, protobuf 7.37.0 vs 7.36.2). Charter r5 (sha256 5ca0dfbf) voided the claims. Final tester r4 at 98ca8f09 (verdict sha256 15c73d0a) reclassified the environment as 'FRESH-RESOLVE, version-equivalent for exercised slice', compared resolved versions per reused stage (all equal), and cited green CI on 98ca8f09 (lint run 49075655408, CI run 49075655412). The contract encouraged the mistake: tester.md _meta-113 said 'Record candidate lock/config hashes' without requiring that git track the file.",
       "rule_change": "Lock or config hashes count as identity only for files git tracks at the candidate (`git ls-files --error-unmatch`). For an untracked lock, the environment is classified FRESH-RESOLVE, version-equivalent for the exercised slice, with resolved versions per reused stage and green CI on the exact head. Planner reuse conditions, reviewer checks and explainer PR text never rely on a hash, diff or --locked sync of an untracked file.",
       "patch_site": "agents/tester.md _meta-113 environment bullet; agents/planner.md refresh/reuse rule; agents/reviewer.md moved-main attestation row; agents/explainer.md presentation rules",
-      "skill_edit": "agents/tester.md; agents/planner.md; agents/reviewer.md; agents/explainer.md; skill_meta/findings.json in skill-only commit __COMMIT2__ on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "skill_edit": "agents/tester.md; agents/planner.md; agents/reviewer.md; agents/explainer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
       "scope": {
         "validated_on": [
           "openai/whisper-tiny charters r3/r4 and tester r1..r3b cited the local uv.lock sha256 as identity; voided by charter r5 (sha256 5ca0dfbf) and tester_r4_98ca8f09 voided_lock_claims (17 entries)",
@@ -3326,7 +3326,7 @@
       "feature_gaps_filed": [],
       "mechanism_confirmed": true,
       "mechanism_notes": "`git check-ignore -v uv.lock` reports .gitignore:283. The reviewer's fresh resolve and the CI log (ruff==0.17.7) show versions that differ from the local lock, while the exercised runtime slice stayed version-equal.",
-      "resolution": "DONE - tester, planner, reviewer and explainer contracts updated in skill-only commit __COMMIT2__, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "resolution": "DONE - tester, planner, reviewer and explainer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
       "last_updated": "2026-12-13"
     },
     {
@@ -3336,7 +3336,7 @@
       "observation": "tester.md and reviewer.md already require each selected Eval row to carry a source index, dataset id and media key, and invalid identity to fail before inference (_meta-117). The openai/whisper-tiny contribution added a new ASR evaluator (commit 3359c416, rebased 0db12faf) that emitted none of these. Tester r1 to r3b nevertheless recorded L3 PASS with a gap note calling it 'pre-existing repo-wide'. The first learner pass classified it as a non-finding for the same reason (history item i), and the explainer repeated the label in the PR #7 body. No charter revision or user decision waived it. The independent reviewer at 508fa972 requested changes. The orchestrator chose the code fix: e23551f0 (identity plus fail-before-inference) and 98ca8f09 (bounded seeded shuffle with identical streaming and non-streaming selection, null audio skipped). Final tester r4 reran the FP32 L3 smoke at 98ca8f09. It emitted selected_rows identical to an independent first-2 derivation, with accounting 2/2/2/0/0 and WER 0.0. The named zero-inference and shuffle-determinism unit tests passed in the commands partition.",
       "rule_change": "'Pre-existing' is a classification proven on the parent, not a carve-out. It applies only when the code path is unchanged on the parent and the gap reproduces there. For paths the candidate adds or modifies, the requirement is met before PASS or waived explicitly by the user in the charter and cited in the PR. Tester does not record PASS with a gap note. Learner returns such labels instead of classifying them as non-friction. Explainer does not repeat them. Reviewer requests changes on them.",
       "patch_site": "agents/tester.md quality-gate bullets; agents/learner.md Hard rules 6; agents/explainer.md presentation rules; agents/reviewer.md _meta-117 row",
-      "skill_edit": "agents/tester.md; agents/learner.md; agents/explainer.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit __COMMIT2__ on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "skill_edit": "agents/tester.md; agents/learner.md; agents/explainer.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
       "scope": {
         "validated_on": [
           "openai/whisper-tiny ASR evaluator @ 508fa972: no per-row identity, labelled pre-existing by tester/learner/explainer; reviewer REQUEST_CHANGES",
@@ -3362,7 +3362,7 @@
       "feature_gaps_filed": [],
       "mechanism_confirmed": true,
       "mechanism_notes": "The gap was closed by code on the PR branch, confirming it was not inherited. The rerun L3 output carries the required identity fields.",
-      "resolution": "DONE - tester, learner, explainer and reviewer contracts updated in skill-only commit __COMMIT2__, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "resolution": "DONE - tester, learner, explainer and reviewer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
       "last_updated": "2026-12-13"
     },
     {
@@ -3372,7 +3372,7 @@
       "observation": "For openai/whisper-tiny, charter r4 tester_requirements_r3.reuse_set listed every pytest partition (analyze, models, optim, commands, remaining, recipes) as executed on 31496d67. In fact only commands ran there (tester r2d). analyze, models, optim, remaining and recipes ran on 40e70580 (tester r2b). Tester r3 and r3b corrected this only in a `tests_reuse_note`, so charter r5 (sha256 5ca0dfbf) tester_requirements_r4.reuse_set repeated the error as 'pytest analyze/optim/recipes (31496d67)'. The row-level provenance in tester r4 (executed_on 40e70580, rebased 914cb7fb) was correct, so no evidence was misused. Separately, the final verdict_table tester_r4_98ca8f09 (sha256 15c73d0a) baseline_ref still lists eval among reused_stages and omits it from rerun_stages, although L3 ran freshly on 98ca8f09: a stale list carried forward. The rebase from de9acaeb to 2ed3507e also rewrote every candidate SHA (commit_map 6e8542d1->5df5df64, 40e70580->914cb7fb, 31496d67->508fa972), which makes summarized SHAs even easier to get wrong.",
       "rule_change": "Planner copies executed_on for each reused stage from the cited verdict-table row, adds the rebased equivalent from a commit map, and never summarizes several stages under one SHA. Tester copies executed_on from source rows, regenerates baseline_ref reused and rerun lists from its own provenance on every run, and turns any mismatch with the charter into a charter_errata[] entry routed to the planner. Planner applies the errata before the next revision. Reviewer cross-checks the charter and baseline_ref against the source rows.",
       "patch_site": "agents/planner.md refresh/reuse rule; agents/tester.md planner-invalidation bullet; agents/reviewer.md moved-main attestation row",
-      "skill_edit": "agents/planner.md; agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit __COMMIT2__ on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "skill_edit": "agents/planner.md; agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
       "scope": {
         "validated_on": [
           "openai/whisper-tiny charter r4 reuse_set: all pytest partitions on 31496d67 (actual: commands only)",
@@ -3398,7 +3398,7 @@
       "feature_gaps_filed": [],
       "mechanism_confirmed": false,
       "mechanism_notes": "The error recurred after a prose correction, consistent with planners rewriting summaries from memory. The contract edit has not yet been exercised on a later run.",
-      "resolution": "DONE - planner, tester and reviewer contracts updated in skill-only commit __COMMIT2__, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "resolution": "DONE - planner, tester and reviewer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
       "last_updated": "2026-12-13"
     }
   ]
