@@ -448,6 +448,65 @@ _TEXT_GENERATION_SCHEMA = TaskSchema(
     ),
 )
 
+_AUTOMATIC_SPEECH_RECOGNITION_SCHEMA = TaskSchema(
+    columns=(
+        SchemaItem(
+            "input_column",
+            "input audio (datasets Audio feature; raw bytes are decoded with soundfile)",
+            default="audio",
+            remap_hint="<your_audio_column>",
+        ),
+        SchemaItem(
+            "label_column",
+            "reference transcript (string)",
+            default="text",
+            remap_hint="<your_text_column>",
+        ),
+        SchemaItem(
+            "id_column",
+            "per-row dataset id (JSON scalar) reported with each selected row",
+            default="id",
+            remap_hint="<your_id_column>",
+        ),
+    ),
+    params=(
+        SchemaItem(
+            "language",
+            "decoder prompt language for seq2seq models that expose prompt ids; "
+            "empty disables the language prompt",
+            default="en",
+            remap_hint="<language code>",
+        ),
+        SchemaItem(
+            "generation_task",
+            "decoder prompt task for seq2seq models that expose prompt ids; "
+            "empty disables the task prompt",
+            default="transcribe",
+            remap_hint="<transcribe|translate>",
+        ),
+        SchemaItem(
+            "max_new_tokens",
+            "greedy generation cap per utterance (seq2seq only)",
+            default="64",
+            remap_hint="<int>",
+        ),
+        SchemaItem(
+            "max_audio_seconds",
+            "longer clips are skipped and counted, not truncated",
+            default="30",
+            remap_hint="<seconds>",
+        ),
+        SchemaItem(
+            "shuffle_buffer_size",
+            "bounded shuffle buffer used for shuffle=true in both streaming and "
+            "in-memory modes (reads at most buffer + samples rows)",
+            default="1000",
+            remap_hint="<rows>",
+        ),
+    ),
+    roles=("encoder", "decoder"),
+)
+
 TASK_SCHEMAS: dict[str, TaskSchema] = {
     "image-classification": _IMAGE_CLASSIFICATION_SCHEMA,
     "text-classification": _TEXT_CLASSIFICATION_SCHEMA,
@@ -468,6 +527,7 @@ TASK_SCHEMAS: dict[str, TaskSchema] = {
     "keypoint-detection": _KEYPOINT_DETECTION_SCHEMA,
     "mask-generation": _MASK_GENERATION_SCHEMA,
     "text-generation": _TEXT_GENERATION_SCHEMA,
+    "automatic-speech-recognition": _AUTOMATIC_SPEECH_RECOGNITION_SCHEMA,
 }
 
 

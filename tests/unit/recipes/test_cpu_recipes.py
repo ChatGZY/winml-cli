@@ -42,13 +42,41 @@ recipes = [
         "opset_version": 17,
         "quant_mode": "fp16",
     },
+    *[
+        {
+            "path": REPO_ROOT
+            / "examples"
+            / "recipes"
+            / "openai_whisper-tiny"
+            / "cpu"
+            / "cpu"
+            / f"automatic-speech-recognition_{precision}_{component}_config.json",
+            "loader_task": task,
+            "loader_model_class": model_class,
+            "loader_model_type": "whisper",
+            "opset_version": 17,
+            "quant_mode": None if precision == "fp32" else precision,
+        }
+        for precision in ("fp32", "fp16")
+        for component, task, model_class in (
+            ("encoder", "feature-extraction", "WhisperEncoderWrapper"),
+            ("decoder", "text2text-generation", "WhisperDecoderWrapper"),
+        )
+    ],
 ]
 
 
 @pytest.mark.parametrize(
     "rec",
     recipes,
-    ids=["audeering-wav2vec2-emotion-fp32", "audeering-wav2vec2-emotion-fp16"],
+    ids=[
+        "audeering-wav2vec2-emotion-fp32",
+        "audeering-wav2vec2-emotion-fp16",
+        "whisper-tiny-fp32-encoder",
+        "whisper-tiny-fp32-decoder",
+        "whisper-tiny-fp16-encoder",
+        "whisper-tiny-fp16-decoder",
+    ],
 )
 def test_cpu_recipes(rec):
     path: Path = rec["path"]

@@ -118,16 +118,18 @@ KNOWN_TASKS: frozenset[str] = frozenset(_TASK_REGISTRY)
 
 # Composite *pipeline* task names — the higher-level tasks a multi-component model
 # serves (each fans out to an encoder/decoder pair via the composite registry, see
-# `models/hf/{bart,t5,marian,blip,qwen}.py`). Hand-coded so `--task` validation
+# `models/hf/{bart,t5,marian,blip,qwen,whisper}.py`). Hand-coded so `--task` validation
 # (`commands/inspect.py::_validate_task`) can accept them without importing the
 # registry (which pulls in transformers and defeats inspect's fast startup). Some
-# of these already live in `_TASK_REGISTRY`/`KNOWN_TASKS` (image-to-text,
-# text-generation, zero-shot-image-classification, table-question-answering); the
+# of these already live in `_TASK_REGISTRY`/`KNOWN_TASKS` (automatic-speech-recognition,
+# image-to-text, text-generation, zero-shot-image-classification,
+# table-question-answering); the
 # only ones this set *adds* to the accepted union are `summarization`/`translation`
 # (kept out of KNOWN_TASKS by the cache-key/alias rules above). Locked in sync with
 # the live registry by `tests/unit/loader/test_composite_tasks.py`.
 COMPOSITE_TASKS: frozenset[str] = frozenset(
     {
+        "automatic-speech-recognition",
         "image-to-text",
         "summarization",
         "table-question-answering",
