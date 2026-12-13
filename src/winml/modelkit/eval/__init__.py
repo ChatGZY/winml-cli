@@ -21,6 +21,7 @@ from .evaluate import EvalResult, evaluate, get_evaluator_class
 if TYPE_CHECKING:
     from .automatic_speech_recognition_evaluator import (
         WinMLAutomaticSpeechRecognitionEvaluator,
+        bounded_shuffle_select,
         decode_audio,
         media_key,
         select_decoding_mode,
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
 
 _LAZY_ATTRS: dict[str, str] = {
     # ASR helpers
+    "bounded_shuffle_select": ".automatic_speech_recognition_evaluator:bounded_shuffle_select",
     "decode_audio": ".automatic_speech_recognition_evaluator:decode_audio",
     "media_key": ".automatic_speech_recognition_evaluator:media_key",
     "select_decoding_mode": ".automatic_speech_recognition_evaluator:select_decoding_mode",
@@ -167,6 +169,7 @@ __all__ = [
     "WinMLZeroShotClassificationEvaluator",
     "WinMLZeroShotImageClassificationEvaluator",
     "WordErrorRateMetric",
+    "bounded_shuffle_select",
     "decode_audio",
     "evaluate",
     "get_evaluator_class",

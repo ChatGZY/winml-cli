@@ -90,7 +90,7 @@ class WinMLEvaluator:
         """Load dataset, shuffle, sample, and align labels."""
         from pathlib import Path
 
-        from datasets import Dataset, load_dataset, load_from_disk
+        from datasets import load_dataset, load_from_disk
 
         ds = self.config.dataset
         logger.info(
@@ -118,22 +118,7 @@ class WinMLEvaluator:
             ) from e
 
         dataset = self.prepare_source_dataset(dataset)
-
-        if ds.streaming:
-            if ds.shuffle:
-                dataset = dataset.shuffle(seed=ds.seed)
-            dataset = Dataset.from_list(list(dataset.take(ds.samples)), features=dataset.features)
-        else:
-            if ds.shuffle:
-                dataset = dataset.shuffle(seed=ds.seed)
-            actual_samples = min(ds.samples, len(dataset))
-            if actual_samples < ds.samples:
-                logger.warning(
-                    "Requested %d samples but dataset has %d. Using all.",
-                    ds.samples,
-                    len(dataset),
-                )
-            dataset = dataset.select(range(actual_samples))
+        dataset = self.select_samples(dataset, ds)
 
         assert self.config.task is not None, "config.task is required for evaluation"
         validate_dataset_columns(
@@ -142,6 +127,30 @@ class WinMLEvaluator:
             self.config.dataset.columns_mapping,
         )
         return self.align_labels(dataset, ds)
+
+    def select_samples(self, dataset: Any, ds: DatasetConfig) -> Dataset:
+        """Shuffle (optionally) and keep the first ``ds.samples`` rows.
+
+        Streaming datasets are shuffled with the ``datasets`` buffer shuffle and
+        materialized; in-memory datasets get a full shuffle. Subclasses may
+        override this to change the selection policy.
+        """
+        from datasets import Dataset
+
+        if ds.streaming:
+            if ds.shuffle:
+                dataset = dataset.shuffle(seed=ds.seed)
+            return Dataset.from_list(list(dataset.take(ds.samples)), features=dataset.features)
+        if ds.shuffle:
+            dataset = dataset.shuffle(seed=ds.seed)
+        actual_samples = min(ds.samples, len(dataset))
+        if actual_samples < ds.samples:
+            logger.warning(
+                "Requested %d samples but dataset has %d. Using all.",
+                ds.samples,
+                len(dataset),
+            )
+        return dataset.select(range(actual_samples))
 
     def prepare_source_dataset(self, dataset: Any) -> Any:
         """Adjust the loaded dataset before shuffling and sampling.

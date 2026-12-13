@@ -23,6 +23,7 @@ from winml.modelkit.eval import (
     WinMLEvaluationConfig,
     WinMLEvaluator,
     WordErrorRateMetric,
+    bounded_shuffle_select,
     decode_audio,
     get_evaluator_class,
     media_key,
@@ -346,7 +347,7 @@ class TestComputeSeq2Seq:
         assert result["rejected"] == 2
         assert result["rejected_reasons"] == {"missing_reference": 1, "undecodable": 1}
         assert result["skipped"] == 1
-        assert result["skipped_reasons"] == {"too_long": 1}
+        assert result["skipped_reasons"] == {"missing_audio": 0, "too_long": 1}
         assert [r["status"] for r in result["selected_rows"]] == [
             "processed",
             "processed",
@@ -479,7 +480,9 @@ class TestSelectedRowIdentity:
             ([_row(0, "a", row_id=float("nan"))], "invalid dataset id"),
             ([_row(0, "a", row_id=["x"])], "invalid dataset id"),
             ([_row(0, "a", audio={"bytes": b"x", "path": None})], "media key"),
-            ([_row(0, "a", audio=None) | {"audio": None}], "media key"),
+            ([_row(0, "a", audio={"bytes": None, "path": None})], "media key"),
+            ([_row(0, "a") | {"audio": None}, _row(0, "b")], "duplicate source index"),
+            ([_row(0, "a", row_id=None) | {"audio": None}], "invalid dataset id"),
             (
                 [
                     _row(0, "a", audio=_encode(_tone(0.1), name="d1/Clip.flac")),
@@ -499,6 +502,32 @@ class TestSelectedRowIdentity:
             evaluator.compute()
         assert model.calls == []
         assert processor.feature_extractor.calls == []
+
+    def test_null_audio_is_skipped_with_identity(self) -> None:
+        model = _Seq2SeqModel()
+        processor = _fake_processor(["a"])
+        data = [_row(0, "a"), _row(1, "b") | {"audio": None}]
+        evaluator = _bare_evaluator(model=model, processor=processor, data=data)
+        result = evaluator.compute()
+        assert result["selected_rows"][1] == {
+            "source_index": 1,
+            "id": "utt-1",
+            "media_key": None,
+            "status": "skipped:missing_audio",
+        }
+        assert result["skipped_reasons"] == {"missing_audio": 1, "too_long": 0}
+        assert (result["processed"], result["skipped"], result["rejected"]) == (1, 1, 0)
+        assert len(model.calls) == 1
+        assert len(processor.feature_extractor.calls) == 1
+
+    def test_all_null_audio_has_no_usable_samples(self) -> None:
+        model = _Seq2SeqModel()
+        evaluator = _bare_evaluator(
+            model=model, processor=_fake_processor([]), data=[_row(0, "a") | {"audio": None}]
+        )
+        with pytest.raises(DatasetValidationError, match="no usable audio samples"):
+            evaluator.compute()
+        assert model.calls == []
 
     def test_ctc_invalid_identity_fails_with_zero_inference(self) -> None:
         model = MagicMock()
@@ -588,3 +617,154 @@ class TestSourceIndexDataPath:
         source = _source_dataset(2).add_column(SOURCE_INDEX_COLUMN, [5, 6])
         with pytest.raises(DatasetValidationError, match=SOURCE_INDEX_COLUMN):
             _prepared(source, streaming=False, shuffle=False, samples=2)
+
+
+class _CountingSource:
+    """Unbounded source that records how many rows were read."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __iter__(self):
+        index = 0
+        while True:
+            self.reads += 1
+            yield index
+            index += 1
+
+
+class TestBoundedShuffleSelect:
+    def test_fixed_seed_is_reproducible(self) -> None:
+        first = bounded_shuffle_select(range(50), count=10, buffer_size=8, seed=3)
+        second = bounded_shuffle_select(range(50), count=10, buffer_size=8, seed=3)
+        other = bounded_shuffle_select(range(50), count=10, buffer_size=8, seed=4)
+        assert first == second
+        assert first != other
+        assert len(set(first)) == 10
+        assert first != list(range(10))
+
+    def test_source_larger_than_buffer_reaches_past_buffer(self) -> None:
+        picked = bounded_shuffle_select(range(1000), count=20, buffer_size=4, seed=0)
+        assert len(set(picked)) == 20
+        assert max(picked) >= 4
+        assert all(0 <= value < 4 + 20 for value in picked)
+
+    @pytest.mark.parametrize(("buffer_size", "count"), [(1, 1), (4, 3), (16, 5), (5, 16)])
+    def test_unbounded_source_read_only_through_buffer_plus_prefix(
+        self, buffer_size: int, count: int
+    ) -> None:
+        source = _CountingSource()
+        picked = bounded_shuffle_select(source, count=count, buffer_size=buffer_size, seed=1)
+        assert len(picked) == count
+        assert source.reads <= buffer_size + count
+
+    def test_short_source_returns_seeded_permutation(self) -> None:
+        picked = bounded_shuffle_select(range(5), count=9, buffer_size=8, seed=2)
+        assert sorted(picked) == [0, 1, 2, 3, 4]
+        assert picked == bounded_shuffle_select(range(5), count=9, buffer_size=8, seed=2)
+
+    def test_content_independent(self) -> None:
+        indices = bounded_shuffle_select(range(30), count=6, buffer_size=5, seed=9)
+        rows = bounded_shuffle_select(({"i": i} for i in range(30)), count=6, buffer_size=5, seed=9)
+        assert [row["i"] for row in rows] == indices
+
+    @pytest.mark.parametrize(("count", "buffer_size"), [(-1, 4), (3, 0)])
+    def test_invalid_arguments(self, count: int, buffer_size: int) -> None:
+        with pytest.raises(ValueError, match="buffer_size"):
+            bounded_shuffle_select(range(3), count=count, buffer_size=buffer_size, seed=0)
+
+
+class TestShuffledSelection:
+    @pytest.mark.parametrize(("size", "buffer", "samples"), [(40, 8, 5), (6, 8, 4), (12, 3, 12)])
+    def test_streaming_and_non_streaming_select_same_source_indices(
+        self, size: int, buffer: int, samples: int
+    ) -> None:
+        source = _source_dataset(size)
+        columns = {"shuffle_buffer_size": str(buffer)}
+        eager = _prepared(source, streaming=False, shuffle=True, samples=samples, columns=columns)
+        streamed = _prepared(source, streaming=True, shuffle=True, samples=samples, columns=columns)
+        eager_indices = [r[SOURCE_INDEX_COLUMN] for r in eager]
+        assert eager_indices == [r[SOURCE_INDEX_COLUMN] for r in streamed]
+        assert [r["id"] for r in eager] == [r["id"] for r in streamed]
+        expected = bounded_shuffle_select(
+            range(size), count=samples, buffer_size=buffer, seed=DatasetConfig().seed
+        )
+        assert eager_indices == expected
+        assert len(eager_indices) == min(size, samples)
+
+    def test_fixed_seed_reproducible_and_source_larger_than_buffer(self) -> None:
+        source = _source_dataset(40)
+        columns = {"shuffle_buffer_size": "4"}
+        runs = [
+            [
+                r[SOURCE_INDEX_COLUMN]
+                for r in _prepared(
+                    source, streaming=streaming, shuffle=True, samples=6, columns=columns
+                )
+            ]
+            for streaming in (True, True, False, False)
+        ]
+        assert all(run == runs[0] for run in runs)
+        assert max(runs[0]) >= 4  # rows beyond the buffer were reachable
+        assert runs[0] != list(range(6))
+
+    def test_unbounded_streaming_source_is_read_only_through_buffer_plus_prefix(self) -> None:
+        from datasets import IterableDataset
+
+        reads = {"n": 0}
+        clip = _encode(_tone(0.02), name="clip.flac")
+
+        def unbounded():
+            index = 0
+            while True:
+                reads["n"] += 1
+                yield {
+                    "audio": {"bytes": clip["bytes"], "path": f"/src/clip-{index}.flac"},
+                    "text": f"t{index}",
+                    "id": f"utt-{index}",
+                }
+                index += 1
+
+        config = WinMLEvaluationConfig(
+            task=TASK,
+            model_id="org/model",
+            dataset=DatasetConfig(
+                path="org/data",
+                streaming=True,
+                shuffle=True,
+                samples=3,
+                columns_mapping={"shuffle_buffer_size": "5"},
+            ),
+        )
+        with (
+            patch("datasets.load_dataset", return_value=IterableDataset.from_generator(unbounded)),
+            patch.object(
+                WinMLAutomaticSpeechRecognitionEvaluator,
+                "prepare_pipeline",
+                return_value=_fake_processor([]),
+            ),
+        ):
+            evaluator = WinMLAutomaticSpeechRecognitionEvaluator(config, _Seq2SeqModel())
+        indices = [row[SOURCE_INDEX_COLUMN] for row in evaluator.data]
+        assert indices == bounded_shuffle_select(range(8), count=3, buffer_size=5, seed=42)
+        assert reads["n"] <= 5 + 3
+
+    def test_shuffle_does_not_use_datasets_shuffle(self) -> None:
+        from datasets import Dataset, IterableDataset
+
+        source = _source_dataset(6)
+        with (
+            patch.object(Dataset, "shuffle", side_effect=AssertionError("full shuffle")),
+            patch.object(IterableDataset, "shuffle", side_effect=AssertionError("hf buffer")),
+        ):
+            for streaming in (False, True):
+                assert len(_prepared(source, streaming=streaming, shuffle=True, samples=3)) == 3
+
+    def test_invalid_buffer_size_rejected(self) -> None:
+        with pytest.raises(ValueError, match="shuffle_buffer_size"):
+            _bare_evaluator(
+                model=_Seq2SeqModel(),
+                processor=_fake_processor([]),
+                data=[],
+                columns={"shuffle_buffer_size": "0"},
+            )

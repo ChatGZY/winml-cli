@@ -35,7 +35,17 @@ dataset id (from the ``id_column`` mapping), and a redacted media key (the
 basename of the audio ``path``; never a local directory). Missing or malformed
 identity, duplicate source indices, or duplicate normalized media keys fail the
 run with zero inference calls. Duplicate dataset ids are allowed when the
-source index and media key differ.
+source index and media key differ. A row whose audio cell is null (no media at
+all) keeps its source index and dataset id, reports ``media_key`` as null, and
+is counted as ``skipped:missing_audio`` without inference; a present audio
+value that cannot be keyed still fails the run.
+
+Selection: with ``shuffle=false`` the first ``samples`` source rows are kept.
+With ``shuffle=true`` both streaming and in-memory datasets go through the same
+seeded, bounded buffer shuffle (:func:`bounded_shuffle_select`, buffer size from
+the ``shuffle_buffer_size`` param). The selection depends only on source order,
+seed, buffer size, and ``samples``, so both modes pick the same original source
+indices, and at most ``shuffle_buffer_size + samples`` source rows are read.
 
 Reported metrics: ``wer`` plus edit counts, ``normalizer``, ``mode``,
 ``requested`` / ``selected`` / ``processed`` / ``rejected`` / ``skipped``
@@ -47,15 +57,19 @@ from __future__ import annotations
 import io
 import logging
 import math
+import random
+from itertools import islice
 from math import gcd
 from pathlib import PureWindowsPath
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from ..utils.eval_utils import DatasetValidationError, get_default
 from .base_evaluator import WinMLEvaluator
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import numpy as np
     from datasets import Dataset
 
@@ -63,6 +77,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 _TASK = "automatic-speech-recognition"
 
@@ -147,6 +163,40 @@ def media_key(audio: Any) -> str:
     return name.casefold()
 
 
+def bounded_shuffle_select(
+    source: Iterable[_T], *, count: int, buffer_size: int, seed: int | None
+) -> list[_T]:
+    """Pick ``count`` items from ``source`` with a seeded, bounded buffer shuffle.
+
+    The buffer is filled with the first ``buffer_size`` items; each further item
+    evicts a seeded-random slot, and the evicted item is selected. When the
+    source ends first, the remaining buffer is shuffled with the same generator
+    and the needed items are appended. The result depends only on item order,
+    ``seed``, ``buffer_size`` and ``count``, never on item content, and at most
+    ``buffer_size + count`` items are read from ``source`` (so an unbounded
+    source is safe).
+    """
+    if count < 0 or buffer_size < 1:
+        raise ValueError("count must be >= 0 and buffer_size must be >= 1")
+    selected: list[_T] = []
+    if count == 0:
+        return selected
+    rng = random.Random(seed)
+    buffer: list[_T] = []
+    for item in islice(source, buffer_size + count):
+        if len(buffer) < buffer_size:
+            buffer.append(item)
+            continue
+        slot = rng.randrange(buffer_size)
+        selected.append(buffer[slot])
+        buffer[slot] = item
+        if len(selected) == count:
+            return selected
+    rng.shuffle(buffer)
+    selected.extend(buffer[: count - len(selected)])
+    return selected
+
+
 def _valid_dataset_id(value: Any) -> bool:
     """JSON-stable scalar: non-empty str, int (not bool), or finite float."""
     if isinstance(value, bool):
@@ -179,6 +229,9 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
         self._generation_task = _param(mapping, "generation_task")
         self._max_new_tokens = int(cast("str", _param(mapping, "max_new_tokens")))
         self._max_audio_seconds = float(cast("str", _param(mapping, "max_audio_seconds")))
+        self._shuffle_buffer_size = int(cast("str", _param(mapping, "shuffle_buffer_size")))
+        if self._shuffle_buffer_size < 1:
+            raise ValueError("shuffle_buffer_size must be at least 1")
         if self._max_new_tokens < 1:
             raise ValueError("max_new_tokens must be at least 1")
         if self._max_audio_seconds <= 0:
@@ -204,6 +257,32 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
                 {"bytes": Value("binary"), "path": Value("string")},
             )
         return self._attach_source_index(dataset)
+
+    def select_samples(self, dataset: Any, ds: DatasetConfig) -> Dataset:
+        """Select rows identically for streaming and in-memory datasets.
+
+        ``shuffle=false`` keeps the base first-N behavior. ``shuffle=true`` uses
+        :func:`bounded_shuffle_select` in both modes instead of the ``datasets``
+        shuffles (whose streaming and in-memory orders differ), so the same
+        original source indices are selected and streaming reads at most
+        ``shuffle_buffer_size + samples`` rows.
+        """
+        if not ds.shuffle:
+            return super().select_samples(dataset, ds)
+        from datasets import Dataset
+
+        options = {"count": ds.samples, "buffer_size": self._shuffle_buffer_size, "seed": ds.seed}
+        if isinstance(dataset, Dataset):
+            positions = bounded_shuffle_select(range(len(dataset)), **options)
+            selected = dataset.select(positions)
+        else:
+            rows = bounded_shuffle_select(iter(dataset), **options)
+            selected = Dataset.from_list(rows, features=dataset.features)
+        if len(selected) < ds.samples:
+            logger.warning(
+                "Requested %d samples but dataset has %d. Using all.", ds.samples, len(selected)
+            )
+        return selected
 
     @staticmethod
     def _attach_source_index(dataset: Any) -> Any:
@@ -232,11 +311,13 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
         for position, sample in enumerate(self.data):
             index = sample.get(SOURCE_INDEX_COLUMN)
             row_id = sample.get(self._id_col)
-            try:
-                key = media_key(sample.get(self._audio_col))
-            except ValueError as error:
-                problems.append(f"row {position}: {error}")
-                key = None
+            audio = sample.get(self._audio_col)
+            key: str | None = None
+            if audio is not None:  # null audio is skipped later, not an identity defect
+                try:
+                    key = media_key(audio)
+                except ValueError as error:
+                    problems.append(f"row {position}: {error}")
             if isinstance(index, bool) or not isinstance(index, int) or index < 0:
                 problems.append(f"row {position}: invalid source index {index!r}")
             elif index in seen_index:
@@ -354,7 +435,7 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
         metric = WordErrorRateMetric()
         processed = 0
         rejected: dict[str, int] = {"missing_reference": 0, "undecodable": 0}
-        skipped: dict[str, int] = {"too_long": 0}
+        skipped: dict[str, int] = {"missing_audio": 0, "too_long": 0}
 
         for sample, identity in tqdm(
             zip(self.data, identities, strict=True),
@@ -366,6 +447,10 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
             if reference is None:
                 rejected["missing_reference"] += 1
                 identity["status"] = "rejected:missing_reference"
+                continue
+            if sample.get(self._audio_col) is None:
+                skipped["missing_audio"] += 1
+                identity["status"] = "skipped:missing_audio"
                 continue
             try:
                 waveform, rate = decode_audio(sample.get(self._audio_col))

@@ -496,6 +496,13 @@ _AUTOMATIC_SPEECH_RECOGNITION_SCHEMA = TaskSchema(
             default="30",
             remap_hint="<seconds>",
         ),
+        SchemaItem(
+            "shuffle_buffer_size",
+            "bounded shuffle buffer used for shuffle=true in both streaming and "
+            "in-memory modes (reads at most buffer + samples rows)",
+            default="1000",
+            remap_hint="<rows>",
+        ),
     ),
     roles=("encoder", "decoder"),
 )
