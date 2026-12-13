@@ -35,10 +35,8 @@ dataset id (from the ``id_column`` mapping), and a redacted media key (the
 basename of the audio ``path``; never a local directory). Missing or malformed
 identity, duplicate source indices, or duplicate normalized media keys fail the
 run with zero inference calls. Duplicate dataset ids are allowed when the
-source index and media key differ. A row whose audio cell is null (no media at
-all) keeps its source index and dataset id, reports ``media_key`` as null, and
-is counted as ``skipped:missing_audio`` without inference; a present audio
-value that cannot be keyed still fails the run.
+source index and media key differ. A null audio cell has no media key, so it
+is missing identity and fails the run before inference (it is not skipped).
 
 Selection: with ``shuffle=false`` the first ``samples`` source rows are kept.
 With ``shuffle=true`` both streaming and in-memory datasets go through the same
@@ -313,11 +311,14 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
             row_id = sample.get(self._id_col)
             audio = sample.get(self._audio_col)
             key: str | None = None
-            if audio is not None:  # null audio is skipped later, not an identity defect
+            label = f"row {position} (source index {index!r}, id {row_id!r})"
+            if audio is None:
+                problems.append(f"{label}: null audio, missing media key")
+            else:
                 try:
                     key = media_key(audio)
                 except ValueError as error:
-                    problems.append(f"row {position}: {error}")
+                    problems.append(f"{label}: {error}")
             if isinstance(index, bool) or not isinstance(index, int) or index < 0:
                 problems.append(f"row {position}: invalid source index {index!r}")
             elif index in seen_index:
@@ -435,7 +436,7 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
         metric = WordErrorRateMetric()
         processed = 0
         rejected: dict[str, int] = {"missing_reference": 0, "undecodable": 0}
-        skipped: dict[str, int] = {"missing_audio": 0, "too_long": 0}
+        skipped: dict[str, int] = {"too_long": 0}
 
         for sample, identity in tqdm(
             zip(self.data, identities, strict=True),
@@ -447,10 +448,6 @@ class WinMLAutomaticSpeechRecognitionEvaluator(WinMLEvaluator):
             if reference is None:
                 rejected["missing_reference"] += 1
                 identity["status"] = "rejected:missing_reference"
-                continue
-            if sample.get(self._audio_col) is None:
-                skipped["missing_audio"] += 1
-                identity["status"] = "skipped:missing_audio"
                 continue
             try:
                 waveform, rate = decode_audio(sample.get(self._audio_col))

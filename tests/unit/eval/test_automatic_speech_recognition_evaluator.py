@@ -347,7 +347,7 @@ class TestComputeSeq2Seq:
         assert result["rejected"] == 2
         assert result["rejected_reasons"] == {"missing_reference": 1, "undecodable": 1}
         assert result["skipped"] == 1
-        assert result["skipped_reasons"] == {"missing_audio": 0, "too_long": 1}
+        assert result["skipped_reasons"] == {"too_long": 1}
         assert [r["status"] for r in result["selected_rows"]] == [
             "processed",
             "processed",
@@ -483,6 +483,7 @@ class TestSelectedRowIdentity:
             ([_row(0, "a", audio={"bytes": None, "path": None})], "media key"),
             ([_row(0, "a") | {"audio": None}, _row(0, "b")], "duplicate source index"),
             ([_row(0, "a", row_id=None) | {"audio": None}], "invalid dataset id"),
+            ([_row(0, "a") | {"audio": None}], "null audio, missing media key"),
             (
                 [
                     _row(0, "a", audio=_encode(_tone(0.1), name="d1/Clip.flac")),
@@ -503,31 +504,37 @@ class TestSelectedRowIdentity:
         assert model.calls == []
         assert processor.feature_extractor.calls == []
 
-    def test_null_audio_is_skipped_with_identity(self) -> None:
+    def test_null_audio_fails_before_inference_naming_the_row(self) -> None:
         model = _Seq2SeqModel()
-        processor = _fake_processor(["a"])
-        data = [_row(0, "a"), _row(1, "b") | {"audio": None}]
+        processor = _fake_processor(["a", "b"])
+        data = [_row(0, "a"), _row(7, "b", row_id="utt-x") | {"audio": None}]
         evaluator = _bare_evaluator(model=model, processor=processor, data=data)
-        result = evaluator.compute()
-        assert result["selected_rows"][1] == {
-            "source_index": 1,
-            "id": "utt-1",
-            "media_key": None,
-            "status": "skipped:missing_audio",
-        }
-        assert result["skipped_reasons"] == {"missing_audio": 1, "too_long": 0}
-        assert (result["processed"], result["skipped"], result["rejected"]) == (1, 1, 0)
-        assert len(model.calls) == 1
-        assert len(processor.feature_extractor.calls) == 1
-
-    def test_all_null_audio_has_no_usable_samples(self) -> None:
-        model = _Seq2SeqModel()
-        evaluator = _bare_evaluator(
-            model=model, processor=_fake_processor([]), data=[_row(0, "a") | {"audio": None}]
-        )
-        with pytest.raises(DatasetValidationError, match="no usable audio samples"):
+        with pytest.raises(
+            DatasetValidationError,
+            match=r"row 1 \(source index 7, id 'utt-x'\): null audio, missing media key",
+        ):
             evaluator.compute()
         assert model.calls == []
+        assert processor.feature_extractor.calls == []
+
+    def test_all_null_audio_fails_identity_not_usable_count(self) -> None:
+        model = _Seq2SeqModel()
+        processor = _fake_processor([])
+        evaluator = _bare_evaluator(
+            model=model, processor=processor, data=[_row(0, "a") | {"audio": None}]
+        )
+        with pytest.raises(DatasetValidationError, match="identity check failed before inference"):
+            evaluator.compute()
+        assert model.calls == []
+        assert processor.feature_extractor.calls == []
+
+    def test_skipped_reasons_schema_has_only_too_long(self) -> None:
+        evaluator = _bare_evaluator(
+            model=_Seq2SeqModel(), processor=_fake_processor(["a"]), data=[_row(0, "a")]
+        )
+        result = evaluator.compute()
+        assert result["skipped_reasons"] == {"too_long": 0}
+        assert result["rejected_reasons"] == {"missing_reference": 0, "undecodable": 0}
 
     def test_ctc_invalid_identity_fails_with_zero_inference(self) -> None:
         model = MagicMock()
