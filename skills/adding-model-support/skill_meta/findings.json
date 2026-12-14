@@ -2,7 +2,7 @@
   "_meta": {
     "family": "_meta",
     "purpose": "Methodology-level findings about this skill itself. Not a model family. Lives alongside per-family files so the dialectical record covers the framework too.",
-  "last_updated": "2026-12-13 (_meta-131 through _meta-133: untracked-lock evidence, pre-existing carve-outs, reuse executed_on provenance; _meta-127..130 re-anchored to final head 98ca8f09)",
+  "last_updated": "2026-12-14 (_meta-134: open-choice routing of contract requirements; _meta-127..133 re-anchored to final head 91e87aab, charter r6, tester r5)",
     "architecture_note": "This skill was refactored from a two-agent (producer + reviewer/REVIEW.md) into a six-agent pipeline, driven by an orchestrator (seven role files total under agents/). Role-to-step map: orchestrator is the entry point + loop driver + per-model isolation owner (_meta-043/_meta-044), planner owns Step 0/1/1b, producer owns Step 2/3/5, tester owns the Goal-ladder march, learner owns Step 4/4b/4c, explainer owns Step 6/7, reviewer is the independent post-PR verifier (formerly REVIEW.md). Historical findings below were written under the old structure; their terminology has been migrated but the dialectical reasoning that motivated the split is preserved.",
     "epistemics_warning": "These are observations about the skill (SKILL.md + the six agent role files under agents/), not about any model. Update when the skill's own claims are refuted."
   },
@@ -3140,7 +3140,7 @@
       "id": "_meta-127",
       "trigger": "reviewer-gap",
       "title": "An absolute default encoder max-abs bound is not scale-aware and produced a false L2 FAIL on large-magnitude encoder states",
-      "observation": "openai/whisper-tiny @ 169d4a43, candidate 6e8542d1, CPUExecutionProvider, onnxruntime-windowsml 1.27.1.202607110137. Tester r1 froze encoder bounds before execution using the contract's suggested encoder default: fp32 max-abs <= 1e-3, and a widened fp16 max-abs <= 0.1. Bounds file sha256 2a1507ba. r1 observed fp32 max-abs 0.0017266/0.0010662 and fp16 0.48232/0.90197, so L2 was recorded as FAIL (verdict_table sha256 809e0c12). Every other gate passed with wide margin: encoder cosine fp32 >= 0.99999999998 and fp16 >= 0.999995, teacher-forced decoder-logit bounds, and exact greedy token parity on 2 LibriSpeech rows for both precisions. A reference-only diagnostic showed encoder_hidden_states are not unit-scale: max |ref| 17.42/17.40, std 1.29/1.27. Relative max-abs was 9.9e-5/6.1e-5 for fp32 and 2.8e-2/5.2e-2 for fp16. At magnitude 17.4, an absolute 1e-3 equals a relative 5.7e-5, tighter than fp32 reduction-order noise. The fp16 ulp at magnitude 16 is 0.0156. The user approved scale-relative bounds after the fact (introduced in charter r3 acceptance_policy and carried unchanged to final charter r5, sha256 5ca0dfbf; disclosed as post-hoc). The r1 FAIL stays immutable. Tester r2b/r2c/r2d then passed under the new bounds with identical raw numbers. Root cause in the contract: tester.md L2 and the reviewer.md Goal-L2 row stated 'encoder cosine ~1.0 + max-abs <= 1e-3' as sufficient, with no reference to the magnitude of the compared tensor.",
+      "observation": "openai/whisper-tiny @ 169d4a43, candidate 6e8542d1, CPUExecutionProvider, onnxruntime-windowsml 1.27.1.202607110137. Tester r1 froze encoder bounds before execution using the contract's suggested encoder default: fp32 max-abs <= 1e-3, and a widened fp16 max-abs <= 0.1. Bounds file sha256 2a1507ba. r1 observed fp32 max-abs 0.0017266/0.0010662 and fp16 0.48232/0.90197, so L2 was recorded as FAIL (verdict_table sha256 809e0c12). Every other gate passed with wide margin: encoder cosine fp32 >= 0.99999999998 and fp16 >= 0.999995, teacher-forced decoder-logit bounds, and exact greedy token parity on 2 LibriSpeech rows for both precisions. A reference-only diagnostic showed encoder_hidden_states are not unit-scale: max |ref| 17.42/17.40, std 1.29/1.27. Relative max-abs was 9.9e-5/6.1e-5 for fp32 and 2.8e-2/5.2e-2 for fp16. At magnitude 17.4, an absolute 1e-3 equals a relative 5.7e-5, tighter than fp32 reduction-order noise. The fp16 ulp at magnitude 16 is 0.0156. The user approved scale-relative bounds after the fact (introduced in charter r3 acceptance_policy and carried unchanged to final charter r6, sha256 b4baca12; disclosed as post-hoc). The r1 FAIL stays immutable. Tester r2b/r2c/r2d then passed under the new bounds with identical raw numbers. Root cause in the contract: tester.md L2 and the reviewer.md Goal-L2 row stated 'encoder cosine ~1.0 + max-abs <= 1e-3' as sufficient, with no reference to the magnitude of the compared tensor.",
       "rule_change": "Tester freezes max-abs bounds in a scale-aware form: relative max(|onnx-ref|)/max(|ref|) per row, or an absolute bound justified from the reference tensor's own magnitude measured on the PyTorch side only, before looking at ONNX output. Every elementwise bound is paired with cosine and a task-decision gate (argmax or exact greedy tokens). Reviewer accepts encoder L2 on cosine plus a scale-aware max-abs and requests changes when frozen absolute bounds have no recorded reference magnitude. A user-approved post-hoc bound change must disclose the original bounds and results and must not relabel the earlier FAIL.",
       "patch_site": "agents/tester.md L2 section and composite seq2seq bullet; agents/reviewer.md Goal-L2 row",
       "skill_edit": "agents/tester.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7 on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
@@ -3148,7 +3148,7 @@
         "validated_on": [
           "openai/whisper-tiny @ fp32 @ CPUExecutionProvider: absolute 1e-3 missed (0.0017266/0.0010662) while relative 9.9e-5/6.1e-5 and greedy tokens exact (tester_r1_6e8542d1 vs tester_r2d_31496d67)",
           "openai/whisper-tiny @ fp16 @ CPUExecutionProvider: absolute 0.1 missed (0.482/0.902) while relative 2.8e-2/5.2e-2, cosine >= 0.999995 and greedy tokens exact",
-          "final anchoring: openai/whisper-tiny @ head 98ca8f09, charter r5 sha256 5ca0dfbf, verdict tester_r4_98ca8f09 sha256 15c73d0a (L2 PASS carried with executed_on 31496d67 / rebased 508fa972)"
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5 (L2 PASS carried with executed_on 31496d67 / rebased 508fa972)"
         ],
         "falsified_on": [
           "An absolute encoder max-abs <= 1e-3 is a universally sufficient fp32 encoder parity bound"
@@ -3171,9 +3171,9 @@
       ],
       "feature_gaps_filed": [],
       "mechanism_confirmed": true,
-      "mechanism_notes": "Same raw measurements PASS under the relative policy and FAIL under the absolute default (r1 vs the L2 run at 31496d67, rebased 508fa972, carried into final verdict tester_r4_98ca8f09; identical encoder numbers). The magnitude diagnostic (tester_r1_6e8542d1/l2/diag_encoder_magnitude.json) shows the error scales with activation magnitude, and exact greedy token parity shows the error is not task-visible.",
+      "mechanism_notes": "Same raw measurements PASS under the relative policy and FAIL under the absolute default (r1 vs the L2 run at 31496d67, rebased 508fa972, carried into final verdict tester_r5_91e87aab; identical encoder numbers). The magnitude diagnostic (tester_r1_6e8542d1/l2/diag_encoder_magnitude.json) shows the error scales with activation magnitude, and exact greedy token parity shows the error is not task-visible.",
       "resolution": "DONE - tester.md and reviewer.md now require scale-aware max-abs bounds, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-128",
@@ -3187,7 +3187,8 @@
         "validated_on": [
           "openai/whisper-tiny @ candidate 6e8542d1 remaining partition run concurrently: 110 failed with 0xC0000142 (tester_r1_6e8542d1)",
           "openai/whisper-tiny @ candidates 40e70580 and 31496d67, same partition run sequentially: 1429 passed / 2 failed, Node-only (tester_r2b_40e70580, tester_r2d_31496d67)",
-          "openai/whisper-tiny @ final head 98ca8f09, remaining partition sequential: 1429 passed / 2 failed Node-only (tester_r4_98ca8f09); GitHub CI remaining green on 98ca8f09"
+          "openai/whisper-tiny @ final head 98ca8f09, remaining partition sequential: 1429 passed / 2 failed Node-only (tester_r4_98ca8f09); GitHub CI remaining green on 98ca8f09",
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5: remaining partition rerun sequentially on 91e87aab; GitHub CI green (run 49145958375)"
         ],
         "falsified_on": [
           "A failing CI-parity partition result is candidate evidence regardless of concurrent host load"
@@ -3211,7 +3212,7 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "Same environment and tests, the only change being sequential execution, removed all 0xC0000142 failures. The exact concurrency limit that exhausts process creation was not isolated.",
       "resolution": "DONE - tester.md and reviewer.md now require isolated partition runs and an isolated rerun on 0xC0000142, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-129",
@@ -3225,7 +3226,7 @@
         "validated_on": [
           "openai/whisper-tiny parent de9acaeb via git archive under temp/: mypy -p winml.modelkit checked 1 file (tester_r2_40e70580, abandoned)",
           "openai/whisper-tiny parent de9acaeb via git clone: mypy checked 470 files vs candidate 473, identical error block (tester_r2b_40e70580)",
-          "openai/whisper-tiny @ final head 98ca8f09: tester_r4_98ca8f09 parent comparison used a real checkout (parent/) for the Node-only serve exclusion"
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5: parent comparisons used real checkouts"
         ],
         "falsified_on": [
           "Any file tree at the parent SHA is an equivalent 'clean checkout' for every quality gate"
@@ -3248,7 +3249,7 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "Swapping the archive export for a git clone, with the same interpreter and command, restored the expected file count; the only structural difference is the presence of the parent's own .git, which bounds gitignore discovery.",
       "resolution": "DONE - tester.md and reviewer.md now define the parent checkout and require a count check, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-130",
@@ -3263,7 +3264,7 @@
           "openai/whisper-tiny @ 40e70580: L2 PASS with tester-root script but public L2 closure OPEN (tester_r2b_40e70580)",
           "openai/whisper-tiny @ e85c1069: committed e2e harness, r2c audit found KeyError on undeclared cache_position and skip-on-partial-config",
           "openai/whisper-tiny @ 31496d67: repaired harness, L2 2 passed, results identical to r2c, closure CLOSED (tester_r2d_31496d67)",
-          "openai/whisper-tiny @ final head 98ca8f09: harness import-path-only change; L2 PASS carried, public closure CLOSED in tester_r4_98ca8f09"
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5: L2 PASS carried, public closure CLOSED"
         ],
         "falsified_on": [
           "A temp/ one-off L2 script can close the public L2 reproduce command"
@@ -3289,7 +3290,7 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "Closure moved from OPEN to CLOSED only when the harness became committed; the two robustness defects were each pinned by new unit tests that pass at 31496d67.",
       "resolution": "DONE - tester.md, producer.md and reviewer.md now require a committed L2 harness, in skill-only commit https://github.com/ChatGZY/winml-cli/commit/a900ed3b26db048f09d27d5eeb7da7557524d0e7, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-131",
@@ -3302,7 +3303,8 @@
       "scope": {
         "validated_on": [
           "openai/whisper-tiny charters r3/r4 and tester r1..r3b cited the local uv.lock sha256 as identity; voided by charter r5 (sha256 5ca0dfbf) and tester_r4_98ca8f09 voided_lock_claims (17 entries)",
-          "reviewer comment on PR #7 at 508fa972: fresh resolve differed (ruff 0.17.7 vs 0.17.6, protobuf 7.37.0 vs 7.36.2)"
+          "reviewer comment on PR #7 at 508fa972: fresh resolve differed (ruff 0.17.7 vs 0.17.6, protobuf 7.37.0 vs 7.36.2)",
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5: environment FRESH-RESOLVE, version-equivalent; no lock-hash evidence; green CI on 91e87aab"
         ],
         "falsified_on": [
           "A sha256 or git diff of a gitignored lock file proves the CI environment is unchanged"
@@ -3327,7 +3329,7 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "`git check-ignore -v uv.lock` reports .gitignore:283. The reviewer's fresh resolve and the CI log (ruff==0.17.7) show versions that differ from the local lock, while the exercised runtime slice stayed version-equal.",
       "resolution": "DONE - tester, planner, reviewer and explainer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-132",
@@ -3340,7 +3342,9 @@
       "scope": {
         "validated_on": [
           "openai/whisper-tiny ASR evaluator @ 508fa972: no per-row identity, labelled pre-existing by tester/learner/explainer; reviewer REQUEST_CHANGES",
-          "openai/whisper-tiny @ 98ca8f09: identity emitted and verified; tester_r4_98ca8f09 (sha256 15c73d0a) L3 PASS"
+          "openai/whisper-tiny @ 98ca8f09: identity emitted and verified; tester_r4_98ca8f09 (sha256 15c73d0a) L3 PASS",
+          "second instance: 98ca8f09 (producer r4b) turned null-audio identity failure into skipped:missing_audio, recorded in charter r5/r6 acceptance text without a user waiver; reviewer round 2 https://github.com/ChatGZY/winml-cli/pull/7#issuecomment-7677552103 REQUEST_CHANGES; reverted at 91e87aab (null audio fails before inference with zero calls); routing root cause recorded in _meta-134",
+          "openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5: L3 smoke rerun on 91e87aab, selected_rows identity verified, 2/2/2/0/0, WER 0.0"
         ],
         "falsified_on": [
           "A contract gap that is common across existing evaluators may be carried as pre-existing on a newly added evaluator"
@@ -3363,7 +3367,7 @@
       "mechanism_confirmed": true,
       "mechanism_notes": "The gap was closed by code on the PR branch, confirming it was not inherited. The rerun L3 output carries the required identity fields.",
       "resolution": "DONE - tester, learner, explainer and reviewer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
     },
     {
       "id": "_meta-133",
@@ -3377,7 +3381,8 @@
         "validated_on": [
           "openai/whisper-tiny charter r4 reuse_set: all pytest partitions on 31496d67 (actual: commands only)",
           "openai/whisper-tiny charter r5 (sha256 5ca0dfbf) reuse_set: 'pytest analyze/optim/recipes (31496d67)' (actual 40e70580 / rebased 914cb7fb)",
-          "tester_r4_98ca8f09 (sha256 15c73d0a) baseline_ref lists eval as reused though L3 executed_on 98ca8f09"
+          "tester_r4_98ca8f09 (sha256 15c73d0a) baseline_ref lists eval as reused though L3 executed_on 98ca8f09",
+          "rule exercised: charter r6 charter_errata corrected 4 executed_on values (31496d67 -> 40e70580, rebased 914cb7fb) from tester_r4b source rows; tester_r5_91e87aab (sha256 2278c1d5) baseline_ref.stage_provenance cites a source_row for every stage, and its reused/rerun lists match row provenance (L3 rerun on 91e87aab)"
         ],
         "falsified_on": [
           "A prose reuse note from the tester reliably corrects the next charter revision"
@@ -3396,10 +3401,47 @@
         "Trust row-level provenance over summary lists; the summaries were wrong while the rows were right."
       ],
       "feature_gaps_filed": [],
-      "mechanism_confirmed": false,
-      "mechanism_notes": "The error recurred after a prose correction, consistent with planners rewriting summaries from memory. The contract edit has not yet been exercised on a later run.",
+      "mechanism_confirmed": true,
+      "mechanism_notes": "The error recurred after a prose-only correction. After the contract edit, the next charter (r6) applied structured errata copied from source rows, and the next tester table regenerated per-stage provenance with source_row pointers. No mismatch remained.",
       "resolution": "DONE - planner, tester and reviewer contracts updated in skill-only commit https://github.com/ChatGZY/winml-cli/commit/86631e669cb4a532d85279a7abb006e56cdf1137, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
-      "last_updated": "2026-12-13"
+      "last_updated": "2026-12-14"
+    },
+    {
+      "id": "_meta-134",
+      "trigger": "silent-failure",
+      "title": "Orchestrator routed a contract requirement to the producer as an open choice, and the planner then recorded the producer's relaxation as acceptance text without a user waiver",
+      "observation": "On openai/whisper-tiny PR #7, reviewer round 1 (https://github.com/ChatGZY/winml-cli/pull/7#issuecomment-7660608638) required _meta-117 selected-row identity, under which missing identity components must fail before inference. Producer r4 (dc113ee2 line) failed on null audio, which complied. The orchestrator then re-routed review item 1 to the producer as '_meta-117 shuffle=true clause + audio-None decision', leaving skip-or-fail open. Producer r4b (98ca8f09) chose to emit media_key null, mark the row skipped:missing_audio and continue inference. Its stated rationale was 'no media identity to collide or redact'. Planner charter r5 reviewer_items_r5 then wrote 'null-audio rows are skipped and counted' into the acceptance text, and charter r6 carried it, although no user decision waived the requirement. Tester r4/r4b graded L3 PASS against that text, and the explainer described the skip in the PR body. Independent reviewer round 2 at 98ca8f09 (https://github.com/ChatGZY/winml-cli/pull/7#issuecomment-7677552103) requested changes. Producer r4c (91e87aab) restored fail-before-inference with zero model or feature-extractor calls, added tests, and reverted the skipped_reasons schema to {'too_long'}. Tester r5 (verdict sha256 2278c1d5) reran commands and L3 at 91e87aab: WER 0.0, 2/2/2/0/0. _meta-132 covers labelling a gap pre-existing. This finding covers the upstream mechanism: routing turned a requirement into a design option, and the planner's acceptance text gave the relaxation the look of a decision.",
+      "rule_change": "Orchestrator routes exactly one remedy per review item: meet the contract, or obtain a user waiver that the planner records. It never hands the producer an open choice about how much of a contract requirement to satisfy. Planner acceptance text may not restate a producer deviation as accepted behavior; a relaxation exists only as a scope_decisions entry with user_approved true that cites the waived rule. Reviewer treats acceptance prose as no waiver.",
+      "patch_site": "agents/orchestrator.md REQUEST_CHANGES routing; agents/planner.md refresh/reuse and acceptance rule; agents/reviewer.md _meta-117 row",
+      "skill_edit": "agents/orchestrator.md; agents/planner.md; agents/reviewer.md; skill_meta/findings.json in skill-only commit __COMMIT3__ on branch chatgzy/skill-learnings-openai-whisper-tiny, draft PR https://github.com/ChatGZY/winml-cli/pull/6",
+      "scope": {
+        "validated_on": [
+          "openai/whisper-tiny @ 98ca8f09: null audio skipped after an open 'audio-None decision' routing; charter r5/r6 acceptance text without waiver; reviewer round 2 REQUEST_CHANGES",
+          "openai/whisper-tiny @ 91e87aab: fail-before-inference restored; openai/whisper-tiny final: head 91e87aab, charter r6 sha256 b4baca12, verdict tester_r5_91e87aab sha256 2278c1d5"
+        ],
+        "falsified_on": [
+          "A planner acceptance sentence in a re-issued charter is equivalent to a user-approved waiver",
+          "Leaving skip-versus-fail to the producer is a neutral implementation choice when a role contract prescribes fail-before-inference"
+        ],
+        "refines": [
+          "_meta-132",
+          "_meta-117"
+        ],
+        "not_yet_tested_on": [
+          "review items whose two remedies are both contract-compliant"
+        ]
+      },
+      "effort_tier_required": "n/a (methodology)",
+      "goal_tier_reached": "n/a",
+      "recipe_template": "n/a",
+      "gotchas": [
+        "Check every charter acceptance sentence written after a review round against the role contract it implements."
+      ],
+      "feature_gaps_filed": [],
+      "mechanism_confirmed": true,
+      "mechanism_notes": "The deviation appeared only after the routing introduced the open choice; r4, routed as the contract, complied. Reverting to the contract behavior at 91e87aab cleared the reviewer item with an unchanged smoke result.",
+      "resolution": "DONE - orchestrator, planner and reviewer contracts updated in skill-only commit __COMMIT3__, draft PR https://github.com/ChatGZY/winml-cli/pull/6.",
+      "last_updated": "2026-12-14"
     }
   ]
 }
